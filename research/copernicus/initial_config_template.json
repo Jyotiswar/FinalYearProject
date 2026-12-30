@@ -1,0 +1,21 @@
+{
+  "schema_reviewed": false,
+  "organic_carbon_definition_confirmed": false,
+  "bulk_density_fine_earth_g_cm3_confirmed": false,
+  "carbon_field": "",
+  "carbon_unit": "",
+  "depth_reference": "",
+  "depth_top": "horizonTopDepth",
+  "depth_bottom": "horizonBottomDepth",
+  "date_field": "collectDate",
+  "bulk_density_field": "bulkDensThirdBar",
+  "chemistry_particle_keys": [
+    "biogeoIDnrcs",
+    "biogeoCode"
+  ],
+  "allowed_dataQF": [],
+  "verified_pit_location_fields": {},
+  "pit_location_definition_confirmed": false,
+  "verified_total_coarse_volume_field": null,
+  "total_coarse_volume_definition_confirmed": false
+}

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GreenLedger Carbon Asset</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4"></script>
+<style>
+:root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#17221c;background:#f4f7f5}*{box-sizing:border-box}body{margin:0}.wrap{max-width:1180px;margin:auto;padding:28px}.hero{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}.tag{font-size:12px;font-weight:700;letter-spacing:.08em;color:#48705a}.status{padding:9px 13px;border-radius:999px;background:#fff;border:1px solid #d7e2da;font-weight:700;font-size:12px}.muted{color:#65746b;font-size:13px}.small{font-size:12px;color:#6a776f;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:18px}.card{background:#fff;border:1px solid #dde7df;border-radius:16px;padding:20px;box-shadow:0 4px 16px #193b2210;min-width:0}.wide{grid-column:1/-1}.asset{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.asset>div{padding:14px;border:1px solid #e0e8e2;border-radius:12px;min-width:0}.asset .v{font-size:21px;font-weight:750;margin-top:4px;overflow-wrap:anywhere}.notice{padding:13px;border-left:4px solid #6b8b73;background:#f2f6f3;border-radius:8px;margin:10px 0}.warning{border-left-color:#b77b22;background:#fff8ec}.error{color:#9b3333}.chart{height:290px}.evidence{display:grid;grid-template-columns:1fr 1fr;gap:12px}.ndvi{width:100%;border-radius:12px;min-height:220px;object-fit:contain;background:#eef3ef}.hash{font-family:ui-monospace,Consolas,monospace;word-break:break-all;font-size:11px}.checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.check{padding:8px 10px;background:#f5f8f5;border:1px solid #e1e9e2;border-radius:8px;font-size:12px}.pass{color:#246b3c}.fail{color:#8b5a15}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}.asset{grid-template-columns:repeat(2,minmax(0,1fr))}.evidence,.checks{grid-template-columns:1fr}.wrap{padding:16px}}
+</style></head>
+<body><div class="wrap">
+<header class="hero"><div><div class="tag">GREENLEDGER · CARBON ASSET</div><h1 id="title">Farm __FARM_ID__</h1><div class="muted">Downstream MRV estimate · not an issued carbon credit</div></div><div id="status" class="status">Loading…</div></header>
+<div id="msg"></div>
+<main class="grid">
+<section class="card wide"><h2>Carbon Asset Summary</h2><div class="asset" id="asset"></div><div class="small" id="assetNote"></div></section>
+<section class="card wide"><h2>🌾 Farm & Soil Information</h2><div class="asset" id="farmInfo"></div></section>
+<section class="card wide"><h2>🧪 SOC Model Result</h2><div class="asset" id="socInfo"></div><div id="modelWarning"></div></section>
+<section class="card"><h2>🌱 Farm greenery</h2><div class="evidence"><div><div class="muted">Latest mean NDVI</div><div class="v" id="ndvi">—</div><div class="muted">Vegetation coverage</div><div class="v" id="coverage">—</div><div class="muted">Observation date</div><div id="observationDate">—</div></div><div><img id="ndviImg" class="ndvi" alt="NDVI heatmap"><div class="small">Map appears when a real polygon-clipped NDVI raster is available.</div></div></div></section>
+<section class="card"><h2>📈 NDVI over time</h2><div class="chart"><canvas id="ndviChart"></canvas></div></section>
+<section class="card wide"><h2>🌍 SOC model validation</h2><div id="valText" class="notice">Validation data not loaded.</div><div class="chart"><canvas id="socChart"></canvas></div></section>
+<section class="card"><h2>Baseline vs current SOC</h2><div class="chart"><canvas id="baselineChart"></canvas><div class="small" id="baselineNote"></div></div></section>
+<section class="card"><h2>Methodology readiness</h2><div id="readinessText"></div><div id="readinessChecks" class="checks"></div></section>
+<section class="card wide"><h2>Evidence & provenance</h2><div class="muted">SHA-256 evidence hash</div><div id="evidenceHash" class="hash">—</div><div id="limitations"></div></section>
+<section class="card wide"><h2>How to interpret this estimate</h2><div class="notice">The CatBoost model estimates soil organic carbon stock for the 0–30 cm layer. The registered polygon supplies the farm area and centroid; nearby reference records provide spatial context. The SOC change and CO₂e outcome are calculated only when a dated, documented baseline SOC value and farm area are available.</div><div class="small">A prediction or Carbon Asset Estimate is not an issued carbon credit. Credit issuance requires methodology eligibility, complete MRV evidence, validation/verification and registry approval.</div></section>
+</main></div>
+<script>
+const FARM=new URLSearchParams(location.search).get('farm_id')||'__FARM_ID__';
+let ndviChart,socChart,baselineChart;
+const fmt=(v,d=2)=>v===null||v===undefined||v===''?'—':Number(v).toFixed(d);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function get(path){const r=await fetch(path);if(!r.ok)throw Error(await r.text());return r.json()}
+function card(label,value,unit=''){return `<div><div class="muted">${esc(label)}</div><div class="v">${value}${unit?` <span class="small">${esc(unit)}</span>`:''}</div></div>`}
+function metricValue(v,unit=''){return v==null?`<span class="small">Pending</span>`:`${fmt(v)} <span class="small">${esc(unit)}</span>`}
+async function load(){
+ try{
+  const [a,o,v,pts,csv]=await Promise.all([
+   get('/api/asset/'+encodeURIComponent(FARM)),
+   get('/api/observations/'+encodeURIComponent(FARM)),
+   get('/api/validation'),
+   get('/api/validation/points'),
+   fetch('/api/csv-farm/'+encodeURIComponent(FARM)).then(r=>r.ok?r.json():null)
+  ]);
+  document.getElementById('status').textContent=a.status||'ESTIMATE_ONLY';
+  document.getElementById('title').textContent='Farm '+FARM+(a.farm_name?' · '+a.farm_name:'');
+
+  const areaValue=a.area_ha==null?'<span class="small">Polygon/area required</span>':fmt(a.area_ha);
+  const socValue=a.project_soc_tC_ha==null?'<span class="small">Model unavailable</span>':fmt(a.project_soc_tC_ha);
+  const changeValue=a.soc_change_tC_ha==null?'<span class="small">Baseline required</span>':fmt(a.soc_change_tC_ha);
+  const outcomeValue=a.estimated_removal_tCO2e==null?'<span class="small">Baseline + area required</span>':fmt(a.estimated_removal_tCO2e);
+  const conservativeValue=a.conservative_removal_tCO2e==null?'<span class="small">Uncertainty required</span>':fmt(a.conservative_removal_tCO2e);
+  const uncertaintyValue=a.uncertainty_pct==null?'<span class="small">Validation required</span>':fmt(a.uncertainty_pct);
+  const scoreValue=a.carbon_score_100==null?'<span class="small">Method not configured</span>':fmt(a.carbon_score_100);
+  document.getElementById('asset').innerHTML=
+   card('Farm area',areaValue,'ha')+
+   card(a.model_target==='SOC_Stock_0_30cm_tC_ha'?'Estimated SOC (0–30 cm)':'Legacy SOC prediction',socValue,'tC/ha')+
+   card('SOC change',changeValue,'tC/ha')+
+   card('Estimated carbon outcome',outcomeValue,'tCO₂e')+
+   card('Conservative outcome',conservativeValue,'tCO₂e')+
+   card('Model error indicator',uncertaintyValue,'%')+
+   card('Carbon Score',scoreValue,'/100')+
+   card('Satellite observations',a.ndvi_observation_count);
+  document.getElementById('assetNote').textContent=
+   'SOC change and CO₂e are intentionally pending until a dated baseline SOC and valid farm area are recorded. The model error indicator is based on spatial cross-validation residuals, not a certification uncertainty statement.';
+
+  const f=a.farm_attributes||{};
+  const farmCards=[
+   card('Crop',esc(f.Crop||'—')),
+   card('Soil type',esc(f.Soil_Type||'—')),
+   card('Irrigation',esc(f.Irrigation_Type||'—')),
+   card('SOC (%)',fmt(f['SOC(%)'])) ,
+   card('Dataset SOC stock (source depth)',fmt(f['SOC_Stock(tC/ha)']),'tC/ha'),
+   card('Bulk density',fmt(f['Bulk_Density(g/cm³)']),'g/cm³'),
+   card('Soil depth',fmt(f['Depth(cm)']),'cm'),
+   card('Coarse fragments',fmt(f['Coarse_Fragment(%)']),'%'),
+   card('Farm area source',a.polygon_available?'Registered polygon':(a.area_ha!=null?'Manual asset input':'Not available'))
+  ];
+  document.getElementById('farmInfo').innerHTML=farmCards.join('');
+
+  document.getElementById('socInfo').innerHTML=
+   card('SOC prediction (0–30 cm)',metricValue(a.project_soc_tC_ha,'tC/ha'))+
+   card('Legacy-model reference',fmt(a.legacy_model_prediction_tC_ha),'old target · not MRV output')+
+   card('Target depth',a.project_soc_depth_cm==null?'—':String(a.project_soc_depth_cm),'cm')+
+   card('Model',esc(a.model_name||'Not loaded'))+
+   card('Model target',esc(a.model_target||'Unknown'))+
+   card('Spatial neighbours',String(a.spatial_neighbor_count??0))+
+   card('Nearest neighbour',fmt(a.nearest_neighbor_km),'km')+
+   card('Neighbour-weighted SOC',fmt(a.spatial_weighted_soc_tC_ha),'tC/ha')+
+   card('Neighbour data quality',esc(a.neighbor_reference_quality||'Unknown'))+
+   card('Polygon perimeter',fmt(a.polygon_perimeter_km),'km')+
+   card('Polygon compactness',fmt(a.polygon_compactness,3))+
+   card('Centroid',a.centroid_latitude==null?'—':`${fmt(a.centroid_latitude,5)}, ${fmt(a.centroid_longitude,5)}`)+
+   card('CV MAE',fmt(a.model_validation_mae_tC_ha),'tC/ha');
+
+  const warnings=[];
+  if(a.model_target!=='SOC_Stock_0_30cm_tC_ha') warnings.push('The repository currently contains a legacy CatBoost artifact. Its prediction is shown only as a legacy reference and is not used as the 0–30 cm MRV estimate. Run the updated spatial training script to create the standardised 0–30 cm model.');
+  if(!a.model_uses_spatial_neighbour_features) warnings.push('Nearby reference evidence is displayed, but the currently loaded model has not been trained with neighbour features yet. Retraining is required to use them in the prediction.');
+  if(!a.polygon_available) warnings.push('This farm record has a point location, not a registered field polygon. Coordinates alone do not define farm area.');
+  if(warnings.length){document.getElementById('modelWarning').innerHTML='<div class="notice warning">'+warnings.map(esc).join('<br>')+'</div>';} else {document.getElementById('modelWarning').innerHTML='';}
+
+  document.getElementById('ndvi').textContent=fmt(a.latest_mean_ndvi,3);
+  document.getElementById('coverage').textContent=a.latest_vegetation_coverage_pct==null?'—':fmt(a.latest_vegetation_coverage_pct,1)+'%';
+  document.getElementById('observationDate').textContent=a.latest_observation_date||'—';
+  const img=document.getElementById('ndviImg');img.src='/api/ndvi/'+encodeURIComponent(FARM)+'.png';img.onerror=()=>{img.style.display='none'};
+
+  if(ndviChart)ndviChart.destroy();
+  ndviChart=new Chart(document.getElementById('ndviChart'),{type:'line',data:{labels:o.map(x=>x.date||'unknown'),datasets:[{label:'Mean NDVI',data:o.map(x=>x.mean_ndvi),spanGaps:false}]},options:{responsive:true,maintainAspectRatio:false}});
+  if(socChart)socChart.destroy();
+  if(v.available!==false&&v.rows){
+   document.getElementById('valText').innerHTML=`Spatial CV rows: <b>${v.rows}</b> · MAE: <b>${fmt(v.mae_tC_ha)}</b> tC/ha · RMSE: <b>${fmt(v.rmse_tC_ha)}</b> tC/ha · R²: <b>${fmt(v.r2,3)}</b> · Target: <b>${esc(v.target||'legacy')}</b>`;
+  }else document.getElementById('valText').textContent='Run the spatial CatBoost training script to create fold-based validation evidence.';
+  if(Array.isArray(pts)&&pts.length){socChart=new Chart(document.getElementById('socChart'),{type:'scatter',data:{datasets:[{label:'Actual vs predicted SOC',data:pts.map(x=>({x:x.actual,y:x.predicted}))}]},options:{responsive:true,maintainAspectRatio:false,scales:{x:{title:{display:true,text:'Actual SOC (tC/ha)'}},y:{title:{display:true,text:'Predicted SOC (tC/ha)'}}}}});}
+  if(baselineChart)baselineChart.destroy();
+  if(a.baseline_soc_tC_ha!=null&&a.project_soc_tC_ha!=null){
+   baselineChart=new Chart(document.getElementById('baselineChart'),{type:'bar',data:{labels:['Documented baseline','Current estimate'],datasets:[{label:'SOC stock (tC/ha)',data:[a.baseline_soc_tC_ha,a.project_soc_tC_ha]}]},options:{responsive:true,maintainAspectRatio:false}});
+   document.getElementById('baselineNote').textContent='Baseline: '+(a.baseline_source||'source not recorded')+' · '+(a.baseline_date||'date not recorded');
+  }else document.getElementById('baselineNote').textContent='Add baseline_soc_tC_ha, baseline_source and baseline_date to asset_inputs.json to enable SOC change and CO₂e calculations.';
+
+  const readiness=a.methodology_readiness||{};
+  document.getElementById('readinessText').innerHTML=`<b>${esc(readiness.status||a.status||'ESTIMATE_ONLY')}</b><div class="small">Checks passed: ${readiness.passed??0}/${readiness.total??0}</div>`;
+  const checkItems=Object.entries(readiness.checks||{}).map(([k,val])=>`<div class="check ${val?'pass':'fail'}">${val?'✓':'○'} ${esc(k.replaceAll('_',' '))}</div>`);
+  document.getElementById('readinessChecks').innerHTML=checkItems.join('')||'<div class="small">No readiness checks supplied.</div>';
+
+  document.getElementById('evidenceHash').textContent=a.evidence_hash||'Not generated';
+  document.getElementById('limitations').innerHTML=(a.limitations||[]).map(x=>`<div class="notice warning">${esc(x)}</div>`).join('');
+ }catch(error){document.getElementById('msg').innerHTML='<div class="notice warning error">'+esc(error.message)+'</div>';}
+}
+load();setInterval(load,30000);
+</script></body></html>

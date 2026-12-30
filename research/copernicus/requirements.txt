@@ -1,0 +1,8 @@
+numpy
+pandas
+requests
+rasterio
+shapely>=2
+pyproj
+
+python-dotenv

@@ -1,0 +1,13 @@
+{
+  "available": true,
+  "target": "SOC_Stock_0_30cm_tC_ha",
+  "depth_cm": 30,
+  "validation": "spatial GroupKFold; fold-safe neighbour features",
+  "rows": 225,
+  "mae_tC_ha": 0.36609801691967125,
+  "rmse_tC_ha": 0.454562224971396,
+  "r2": -0.1531335118200634,
+  "absolute_residual_p90_tC_ha": 0.7817987763512915,
+  "mean_target_tC_ha": 1.8540248933333332,
+  "uncertainty_note": "P90 absolute spatial-CV residual radius; an empirical model-error indicator, not a certified uncertainty statement."
+}

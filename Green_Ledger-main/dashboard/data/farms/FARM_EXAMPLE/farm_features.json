@@ -1,0 +1,22 @@
+{
+  "Crop": "",
+  "Nitrogen - High": null,
+  "Nitrogen - Medium": null,
+  "Nitrogen - Low": null,
+  "Phosphorous - High": null,
+  "Phosphorous - Medium": null,
+  "Phosphorous - Low": null,
+  "Potassium - High": null,
+  "Potassium - Medium": null,
+  "Potassium - Low": null,
+  "pH - Acidic": null,
+  "pH - Neutral": null,
+  "pH - Alkaline": null,
+  "Irrigation_Type": "",
+  "Fertilizer_Used(tons)": null,
+  "Pesticide_Used(kg)": null,
+  "Yield(tons)": null,
+  "Soil_Type": "",
+  "Season": "",
+  "Water_Usage(cubic meters)": null
+}

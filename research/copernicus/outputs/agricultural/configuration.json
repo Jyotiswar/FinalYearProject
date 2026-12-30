@@ -1,0 +1,19 @@
+{
+  "input_sha256": "15766156684fa14ee6713585b50c4c1db017fc21491135498d80f6bebdbc9a72",
+  "scope": "agricultural",
+  "target": "organic_carbon_pct",
+  "lookback_days": 60,
+  "point_radius_m": 30,
+  "minimum_clear_fraction": 0.7,
+  "valid_scl_classes": [
+    4,
+    5
+  ],
+  "collection": "sentinel-2-l2a",
+  "provider": "Copernicus",
+  "strictly_before_sampling_day": true,
+  "max_catalogue_cloud_pct": 90.0,
+  "client_sha256": "be9b097dd7a3b925cceffda1f64bc782315bbb4da29073c3e91d66740b847b48",
+  "manifest_sha256": null,
+  "feature_code_sha256": "7be9c7d895722e88b4d2ed34ecac55f16dc53bce886a5f94aa94a14e805594be"
+}

@@ -1,0 +1,34 @@
+{
+  "scope": "agricultural",
+  "target": "organic_carbon_pct",
+  "target_unit": "percent",
+  "rows": 77,
+  "spatial_groups": 6,
+  "predictors": [
+    "ndvi_mean",
+    "ndvi_std",
+    "ndvi_median",
+    "vegetation_fraction",
+    "blue_mean",
+    "green_mean",
+    "red_mean",
+    "nir_mean",
+    "exg_mean",
+    "tgi_mean",
+    "vari_mean",
+    "gli_mean",
+    "ngrdi_mean",
+    "support_area_ha",
+    "support_perimeter_km",
+    "support_compactness"
+  ],
+  "source_sha256": "15766156684fa14ee6713585b50c4c1db017fc21491135498d80f6bebdbc9a72",
+  "matched_sha256": "42061e2edd09148a1d33de4404e2ba258a3afa3173392ec8df3f51db88bc3638",
+  "fusion_sha256": "2a0d3bcfab91d5264136f363d531a53c656a4dacf572dc4559e87d9c213e4fad",
+  "model_input_sha256": "151abf327068e849f763b55036ab86887d9bf8d40d123af44c84e127c9af49e8",
+  "source_types": {
+    "Copernicus Sentinel-2 L2A": 77
+  },
+  "live_only": true,
+  "note": "Point support; not farm-level validation. Compute spatial neighbors within training folds only."
+}

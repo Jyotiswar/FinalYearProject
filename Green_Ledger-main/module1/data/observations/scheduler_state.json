@@ -1,0 +1,83 @@
+{
+  "FARM_20260901154658031325": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260901154658031325\\FARM_20260901154658031325_2026-11-06_32645.tif",
+    "last_carbon_score": 0.075,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260908045130704357": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260908045130704357\\FARM_20260908045130704357_2026-11-06_32645.tif",
+    "last_carbon_score": 0.22,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260901171202851780": {
+    "last_observation_datetime": "2026-09-15T04:52:31.497000+00:00",
+    "last_scene_id": "S2C_MSIL2A_20260915T043701_N0512_R033_T45QWE_20260915T074111.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260901171202851780\\FARM_20260901171202851780_2026-09-15_32645.tif",
+    "last_carbon_score": 0.414,
+    "last_cloud_cover_pct": 12.67,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 0.92398
+  },
+  "csv:FARM-001": {
+    "last_observation_datetime": "2026-09-15T05:43:36.527000+00:00",
+    "last_scene_id": "S2B_MSIL2A_20260915T052639_N0512_R105_T43QDB_20260915T092127.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM-001\\FARM-001_2026-09-15_32643.tif",
+    "last_carbon_score": 0.0,
+    "last_cloud_cover_pct": 17.98,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 0.89212
+  },
+  "FARM_20260929163354371286": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260929163354371286\\FARM_20260929163354371286_2026-11-06_32645.tif",
+    "last_carbon_score": 0.22,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260924045625829534": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260924045625829534\\FARM_20260924045625829534_2026-11-06_32645.tif",
+    "last_carbon_score": 0.0,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260921130108630677": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260921130108630677\\FARM_20260921130108630677_2026-11-06_32645.tif",
+    "last_carbon_score": 0.0,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260903120108440660": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260903120108440660\\FARM_20260903120108440660_2026-11-06_32645.tif",
+    "last_carbon_score": 0.075,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  },
+  "FARM_20260901064832716171": {
+    "last_observation_datetime": "2026-11-06T04:52:34.627000+00:00",
+    "last_scene_id": "S2A_MSIL2A_20261106T044231_N0513_R033_T45QXE_20261106T094305.SAFE",
+    "last_image_path": "data\\observations\\satellite\\FARM_20260901064832716171\\FARM_20260901064832716171_2026-11-06_32645.tif",
+    "last_carbon_score": 0.0,
+    "last_cloud_cover_pct": 0.0,
+    "last_valid_pixel_pct": 100.0,
+    "quality_score": 1.0
+  }
+}

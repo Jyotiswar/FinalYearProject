@@ -1,0 +1,19 @@
+{
+  "area_ha": null,
+  "baseline_soc_tC_ha": null,
+  "baseline_source": null,
+  "baseline_date": null,
+  "soc_uncertainty_pct": null,
+  "carbon_score_100": null,
+  "methodology_id": "GREENLEDGER-RESEARCH-MRV",
+  "methodology_version": "1.0",
+  "additionality_ok": false,
+  "leakage_ok": false,
+  "permanence_ok": false,
+  "qa_qc_ok": false,
+  "independent_verification_ok": false,
+  "limitations": [
+    "Example configuration only. Enter real farm area and a dated, documented baseline SOC measurement before calculating SOC change or CO2e.",
+    "Do not interpret this record as an issued carbon credit."
+  ]
+}
