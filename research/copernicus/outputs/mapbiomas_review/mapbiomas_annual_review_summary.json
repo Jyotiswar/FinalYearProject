@@ -1,0 +1,27 @@
+{
+  "source_doi": "https://doi.org/10.60502/SoilData/IUZOAK",
+  "source_version": "4.1",
+  "modeling_file_sha256": "94190d1b36dda1115413d877df1b44130abcb5c368f71dd9222d24ee46365945",
+  "platform_file_sha256": "6e5e7d50f1f2a3bce0445382b76d04c91b692ed32baf1006a9342e4098407afa",
+  "candidate_file_sha256": "f89eee9c0d8d751599d14b4bf75eefaf3ee9397ef2feaf0dd57b1883d205882e",
+  "modeling_rows": 31047,
+  "modeling_unique_profiles": 16013,
+  "review_candidates": 395,
+  "states": 12,
+  "by_year": {
+    "2017": 227,
+    "2018": 137,
+    "2021": 3,
+    "2022": 9,
+    "2023": 15,
+    "2024": 4
+  },
+  "zero_stock_review": 20,
+  "forest_inventory_flag": 5,
+  "upstream_licenses": {
+    "CC BY 4.0": 361,
+    "CC BY-NC-SA 4.0": 34
+  },
+  "training_ready": 0,
+  "note": "Year-only stock inventory. No satellite matching or agricultural eligibility established."
+}
