@@ -1,0 +1,95 @@
+{
+  "status": "EXPLORATORY_CONCENTRATION_ONLY",
+  "target": "organic_carbon_pct",
+  "unit": "percent; errors in percentage points",
+  "evaluation": "Leave-one-NEON-site-out; fixed hyperparameters; no target neighbors",
+  "source_sha256": "340d65b56c2d18fdb7f5cbde6ab4f7139c26e3e017fe395194f77135d8975050",
+  "original_manifest_sha256": "2a0d3bcfab91d5264136f363d531a53c656a4dacf572dc4559e87d9c213e4fad",
+  "line_endings_restored": true,
+  "rows": 77,
+  "sites": {
+    "STER": 25,
+    "LAJA": 21,
+    "DSNY": 15,
+    "KONA": 14,
+    "BLAN": 1,
+    "JERC": 1
+  },
+  "models": {
+    "Mean": [
+      "ndvi_mean",
+      "ndvi_std",
+      "ndvi_median",
+      "vegetation_fraction",
+      "blue_mean",
+      "green_mean",
+      "red_mean",
+      "nir_mean",
+      "exg_mean",
+      "tgi_mean",
+      "vari_mean",
+      "gli_mean",
+      "ngrdi_mean"
+    ],
+    "Ridge": [
+      "ndvi_mean",
+      "ndvi_std",
+      "ndvi_median",
+      "vegetation_fraction",
+      "blue_mean",
+      "green_mean",
+      "red_mean",
+      "nir_mean",
+      "exg_mean",
+      "tgi_mean",
+      "vari_mean",
+      "gli_mean",
+      "ngrdi_mean"
+    ],
+    "Random Forest bands": [
+      "blue_mean",
+      "green_mean",
+      "red_mean",
+      "nir_mean"
+    ],
+    "Random Forest": [
+      "ndvi_mean",
+      "ndvi_std",
+      "ndvi_median",
+      "vegetation_fraction",
+      "blue_mean",
+      "green_mean",
+      "red_mean",
+      "nir_mean",
+      "exg_mean",
+      "tgi_mean",
+      "vari_mean",
+      "gli_mean",
+      "ngrdi_mean"
+    ]
+  },
+  "skipped": {
+    "CatBoost": "Package not installed",
+    "XGBoost": "Package not installed",
+    "LightGBM": "Package not installed"
+  },
+  "python": "3.12.16",
+  "packages": {
+    "numpy": "2.3.5",
+    "pandas": "2.2.3",
+    "scikit-learn": "1.8.0",
+    "matplotlib": "3.10.8"
+  },
+  "limitations": [
+    "Six sites; small, geographically limited dataset. Not stock, field-level prediction or carbon-change validation.",
+    "Prior fusion CSV provenance checked; original satellite rasters not independently re-acquired.",
+    "No temporal feature ablation: each profile has only one matched scene."
+  ],
+  "code_sha256": "1c172a4d46cc7fe57fc7b8a11205668dd9104d0eda26b654cfea434d8ba01cb0",
+  "artifacts": {
+    "per_site.csv": "98f28f7ddb053fc43a77ebd57a515de6e18bae356f33f210f711e8b486a090c2",
+    "comparison.csv": "84b92132f1c115e765f9541c3a9d1abb83864181f0077b34570b683cdd32a647",
+    "comparison.png": "3b8d8a8030d17b958626770e9e4e7aec4b95a86d6a4e969a0fc3ad935f7c0a41",
+    "predictions.csv": "9adb676fdd651a9089338c812a195e29fbfcd029a6b394afa1ac73634027a00f"
+  }
+}

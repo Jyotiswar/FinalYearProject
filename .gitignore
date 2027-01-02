@@ -3,3 +3,7 @@
 __pycache__/
 .env
 *.pyc
+# New research outputs (keep artifacts explicitly when wanted)
+research/results/farm_history/
+research/results/segmentation_predictions/
+research/models/

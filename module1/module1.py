@@ -8,6 +8,8 @@
 # ==============================================================
 
 import os, json, warnings
+from functools import lru_cache
+import hashlib
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -109,7 +111,7 @@ class SILVIAConfig:
     VOTING_IS = 'ALL'
     VOTING_IM = 'ANY'
 
-    # ── Carbon Rates (IPCC, tons CO2/ha/yr) ───────────────────
+    # ── Legacy illustrative coefficients (NOT scientific carbon rates) ──
     CARBON_RATES = {
         'high_veg':   5.5,
         'medium_veg': 2.5,
@@ -425,7 +427,7 @@ class SILVIAPreprocessor:
                    apply_salt_pepper=True,
                    apply_edge=False,
                    apply_contrast=True,
-                   nir_band=None):
+                   nir_band=None, reflectance_bands=None):
         """
         Full SILVIA preprocessing pipeline.
         Returns dict of all image representations for SAM.
@@ -467,7 +469,16 @@ class SILVIAPreprocessor:
                 nir_band, (image.shape[1], image.shape[0]),
                 interpolation=cv2.INTER_AREA
             )
-        indices = self.compute_vegetation_indices(image, nir_band=nir_resized)
+        if reflectance_bands is not None:
+            # Keep image enhancement for SAM only. Spectral ratios must use
+            # physical red/NIR reflectance on the same scale, not CLAHE RGB.
+            spectral_rgb=np.stack([reflectance_bands[k] for k in ('red','green','blue')],axis=-1).astype(np.float32)
+            if spectral_rgb.shape[:2]!=image.shape[:2]:
+                spectral_rgb=cv2.resize(spectral_rgb,(image.shape[1],image.shape[0]),interpolation=cv2.INTER_AREA)
+            if nir_resized is None: raise ValueError('NIR reflectance required for real NDVI')
+            indices = self.compute_vegetation_indices(spectral_rgb,nir_band=nir_resized)
+        else:
+            indices = self.compute_vegetation_indices(image, nir_band=nir_resized)
 
         # ── Build all SAM input representations ──
         # Paper uses: RGB image, B channel, ExG index
@@ -1387,7 +1398,7 @@ class SILVIAPipeline:
         self.fusion       = fusion
         self.carbon       = carbon_eng
 
-    def run(self, image_path_or_array, area_ha=1.0, verbose=True, nir_band=None):
+    def run(self, image_path_or_array, area_ha=1.0, verbose=True, nir_band=None, reflectance_bands=None):
         if verbose:
             print('\n' + '='*65)
             print('🌿 SILVIA Pipeline — Processing')
@@ -1400,7 +1411,7 @@ class SILVIAPipeline:
             apply_salt_pepper=True,
             apply_edge=False,
             apply_contrast=True,
-            nir_band=nir_band
+            nir_band=nir_band, reflectance_bands=reflectance_bands
         )
 
         selected_reps = {}
@@ -1941,9 +1952,18 @@ def load_sentinel_observation(path):
     return rgb8, {"blue":blue, "green":green, "red":red, "nir":nir}, scl
 
 
-def process_observation(farm, scene, image_path, crop_name=None):
+@lru_cache(maxsize=4)
+def _checkpoint_digest(path, size, mtime_ns):
+    h=hashlib.sha256()
+    with open(path,'rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
+    return h.hexdigest()
+
+
+def process_observation(farm, scene, image_path, crop_name=None, *, evidence_only=False, evidence_dir=None):
     rgb, bands, scl = load_sentinel_observation(image_path)
     H, W = rgb.shape[:2]
+    if cfg.SCALE_PERCENT!=100: raise ValueError('Operational mask alignment requires SCALE_PERCENT=100')
     image_area_ha = H * W * (obs_cfg.RESOLUTION_M ** 2) / 10000.0
 
     # Existing SAM/SILVIA inference; no retraining.
@@ -1951,7 +1971,7 @@ def process_observation(farm, scene, image_path, crop_name=None):
         rgb,
         area_ha=farm["area_ha"] or image_area_ha,
         verbose=True,
-        nir_band=bands["nir"],
+        nir_band=bands["nir"], reflectance_bands=bands,
     )
 
     # Robust vegetation-area calculation based on real NIR/Red NDVI.
@@ -1990,9 +2010,10 @@ def process_observation(farm, scene, image_path, crop_name=None):
         if src.crs is None or not src.crs.is_projected: raise ValueError('Projected metric raster required')
         pixel_area_m2 = abs(src.transform.a * src.transform.e - src.transform.b * src.transform.d)
         profile = src.profile.copy()
-    dashboard_dir = Path(__file__).resolve().parents[1] / 'dashboard' / 'data' / 'farms' / farm['farm_id']
+    dashboard_dir = Path(evidence_dir) if evidence_only and evidence_dir else Path(__file__).resolve().parents[1] / 'dashboard' / 'data' / 'farms' / farm['farm_id']
+    if evidence_only and not evidence_dir: raise ValueError('Separate evaluation output folder required')
     dashboard_dir.mkdir(parents=True, exist_ok=True)
-    np.save(dashboard_dir / 'ndvi.npy', np.where(valid,ndvi,np.nan).astype(np.float32))
+    if not evidence_only: np.save(dashboard_dir / 'ndvi.npy', np.where(valid,ndvi,np.nan).astype(np.float32))
     def union(masks):
         out = np.zeros(ndvi.shape,dtype=bool)
         for m in masks: out |= np.asarray(m['segmentation'],dtype=bool)
@@ -2001,14 +2022,24 @@ def process_observation(farm, scene, image_path, crop_name=None):
     fused = union(pipeline_result['voted_masks']) & valid
     # Keep the spectral baseline separate from SAM and SILVIA for ablation.
     # SAM is class-agnostic; its RGB union is an explicitly defined baseline.
-    import hashlib
     scene_id = str(scene.get('id') or scene['properties']['datetime'])
     mask_name = 'segmentation_' + hashlib.sha256(scene_id.encode()).hexdigest()[:16] + '.tif'
     profile.update(count=4,dtype='uint8',nodata=None,compress='deflate')
+    checkpoint_hash='FALLBACK_NOT_SAM'
+    if mask_generator.generator is not None:
+        st=cfg.SAM_CHECKPOINT.stat()
+        checkpoint_hash=_checkpoint_digest(str(cfg.SAM_CHECKPOINT.resolve()),st.st_size,st.st_mtime_ns)
     with rasterio.open(dashboard_dir/mask_name,'w',**profile) as dst:
         dst.write(np.stack([veg,rgb_union,fused,valid]).astype('uint8'))
         for i,name in enumerate(['NDVI threshold','SAM RGB union','SAM+SILVIA','valid polygon pixels'],1): dst.set_band_description(i,name)
-        dst.update_tags(scene_id=scene_id,segmentation_backend='SAM' if mask_generator.generator is not None else 'FALLBACK_NOT_SAM')
+        dst.update_tags(scene_id=scene_id,segmentation_backend='SAM' if mask_generator.generator is not None else 'FALLBACK_NOT_SAM',
+                        rgb_union_is_class_agnostic='true', ndvi_threshold='0.1', spectral_input='RAW_REFLECTANCE_V2',
+                        input_sha256=hashlib.sha256(Path(image_path).read_bytes()).hexdigest(),
+                        pipeline_code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                        sam_checkpoint_sha256=checkpoint_hash,sam_model_type=cfg.SAM_MODEL_TYPE, fast_mode=str(cfg.SAM_FAST_MODE),
+                        voting_is=cfg.VOTING_IS,voting_im=cfg.VOTING_IM,
+                        spectral_threshold=str(cfg.SPECTRAL_VEG_THRESHOLD),
+                        spectral_min_coverage=str(cfg.SPECTRAL_MIN_COVERAGE))
     veg_area_m2 = float(veg.sum()*pixel_area_m2)
     veg_area_ha = veg_area_m2/10000
     coverage = float(veg.sum()/valid.sum()*100)
@@ -2041,6 +2072,8 @@ def process_observation(farm, scene, image_path, crop_name=None):
         "area_source": "NDVI >= 0.1",
     }
 
+    if evidence_only:
+        return {**observation,'segmentation_path':str(dashboard_dir/mask_name)}
     # Persist observation through Module 0 DB API.
     r = requests.post(f"{obs_cfg.FARM_API}/api/observations", json=observation, timeout=60)
     r.raise_for_status()

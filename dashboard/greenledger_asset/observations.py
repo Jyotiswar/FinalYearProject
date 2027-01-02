@@ -1,6 +1,5 @@
 from __future__ import annotations
 from typing import Any
-import requests
 
 
 def _unwrap_json(value: Any):
@@ -12,6 +11,7 @@ def _unwrap_json(value: Any):
 
 
 def _get(base: str, path: str):
+    import requests
     r = requests.get(f"{base.rstrip('/')}{path}", timeout=30)
     r.raise_for_status()
     return r.json()

@@ -1,0 +1,2816 @@
+diff --git a/.gitignore b/.gitignore
+index 1ed214e..e90e7fd 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -2,4 +2,8 @@
+ .venv/
+ __pycache__/
+ .env
+-*.pyc
+\ No newline at end of file
++*.pyc
++# New research outputs (keep artifacts explicitly when wanted)
++research/results/farm_history/
++research/results/segmentation_predictions/
++research/models/
+diff --git a/RESEARCH_REVIEW_UPDATE.md b/RESEARCH_REVIEW_UPDATE.md
+new file mode 100644
+index 0000000..b805e68
+--- /dev/null
++++ b/RESEARCH_REVIEW_UPDATE.md
+@@ -0,0 +1,204 @@
++# GreenLedger — reviewer-response implementation update
++
++This patch targets the repository root (not the duplicate Green_Ledger-main folder).
++It preserves the existing registered-farm, SAM and SILVIA architecture. It does not
++include credentials, checkpoint weights, soil archives, or any trained stock model.
++
++## Safe installation (Windows CMD)
++
++From D:\GL - Copy with the virtual environment active, save the supplied patch in
++the project root. Review/backup local modifications first.
++
++```bat
++git status --short
++git apply --check greenledger_review_update.patch
++git apply greenledger_review_update.patch
++python -m pip install -r research\requirements-validation.txt
++python -m unittest discover -s research\tests -v
++python research\benchmark_concentration.py
++```
++
++Do not run the second git apply if the check fails. Send the failure output;
++the local source may differ from GitHub. Do not use --force or overwrite your
++SAM checkpoint. Keep the .env file local. The repository has a tracked module1/.env;
++if it contains real credentials, rotate them and remove the tracked file before
++pushing again. No credentials are included in this update.
++
++## Actual result from existing NEON matched data
++
++77 independent profile IDs, six US sites, one Sentinel-2 scene per sample,
++prior 1–19 days. Target: laboratory organic carbon concentration (percent),
++NOT 0–30 cm stock. Git normalized the CSV line endings, so the original
++manifest hash was checked by restoring CRLF as well as actual file SHA-256.
++
++Leave-one-site-out, fixed model settings, no target-derived neighbors:
++
++| Model | MAE (percentage points) | RMSE (percentage points) | R² |
++|---|---:|---:|---:|
++| Mean | 0.619 | 0.752 | -0.582 |
++| Ridge | 0.680 | 0.814 | -0.855 |
++| Random Forest bands only | 0.630 | 0.742 | -0.539 |
++| Random Forest bands + indices | 0.685 | 0.802 | -0.800 |
++
++All negative R²: insufficient generalization to held-out sites; report this
++honestly. CatBoost/XGBoost/LightGBM absent in the execution environment; rerun
++after installing requirements. Outputs in research/results/concentration_exploratory/
++include all held-out predictions, per-site results, comparison figure and manifest.
++No deployment model exported. Do not claim stock or carbon-change accuracy.
++
++## 1. Segmentation comparison
++
++Start your existing Module 0 API. Get registered farm and scene IDs using:
++http://127.0.0.1:8000/api/farms and /api/farms/{farm_id}/observations.
++Export an existing scene without writing to Module 0 or overwriting live NDVI:
++```bat
++python research\export_segmentation.py --farm-id YOUR_FARM_ID --scene-id YOUR_SCENE_ID --out research\results\segmentation_predictions
++```
++Actual SAM checkpoint must be available. Existing SAM/SILVIA parameters remain in
++module1/module1.py. Operational SILVIA now calculates spectral indices from raw
++reflectance; RGB enhancement is used for SAM, not red/NIR ratios. Re-export all
++test scenes using this corrected version. Evidence GeoTIFF bands:
++1 NDVI threshold (>=0.1), 2 unfiltered RGB SAM union (class-agnostic), 3 SILVIA
++voted mask union, 4 valid farm pixels (SCL 4/5, finite reflectance).
++Tags record checkpoint/code hash and configuration. The raw SAM union is an
++explicit class-agnostic baseline, not a trained vegetation classifier.
++
++Create independent binary vegetation reference masks using contemporaneous
++higher-resolution imagery or independent manual interpretation with a documented
++protocol. Use 0 nonvegetation, 1 vegetation, 255 ignore/uncertain. Reference TIFF
++must have exactly the same CRS, affine grid, dimensions as the corresponding
++prediction. Do not use NDVI/SAM/SILVIA output as ground truth. Select farms into
++development/test groups before tuning; keep test groups untouched. Start with
++several independent farms and dates, not multiple copies of one farm. Save
++research/segmentation_manifest_template.csv as segmentation_manifest.csv,
++fill scene_id, group_id (farm/site), prediction_tif, label_tif, label_source,
++split (test or development). Paths relative to manifest or absolute.
++```bat
++python research\evaluate_segmentation.py segmentation_manifest.csv --out research\results\segmentation
++```
++Produces per-scene/group and pooled IoU, Dice, precision, recall; undefined
++denominators are blank. One group is only a pilot. The benchmark rejects fallback
++SAM, mixed pipeline configurations, duplicate label rasters, and mismatched grids.
++It cannot independently verify the human provenance statement.
++
++Current SILVIA default: RGB master, Blue and ExG slave roles, fast mode uses the
++same RGB SAM proposals for spectral consistency checks. Blue role tests NDVI,
++ExG role uses per-image normalized ExG; threshold 0.10 and minimum coverage 0.20.
++Filter stability and predicted IoU thresholds are 0.50; area quantiles 1–99;
++roundness 0–1 and eccentricity <=1. ALL retains masks overlapping other channel
++at IoU >=0.3; ANY concatenates mask lists. These are heuristic choices rather
++than established vegetation optimal parameters. Report them; justify via
++development-only sensitivity analysis and untouched held-out evaluation.
++No claim that SILVIA improves performance until results establish it.
++
++## 2. Historical monitoring
++
++Requires Module 0 running and local CDSE credentials; no SOC model needed.
++Plan (no API calls), then explicitly run:
++```bat
++python research\historical_farm_monitor.py --farm-id YOUR_FARM_ID --start 2025-01-01 --end 2026-01-01
++python research\historical_farm_monitor.py --farm-id YOUR_FARM_ID --start 2025-01-01 --end 2026-01-01 --run
++```
++End exclusive, completed months only. Default 12 catalog windows/36 Process
++requests excluding retry or pagination for a 12-month run. Resumable with
++per-month raster hash and configuration. Newest eligible clear scene per month,
++not monthly average; missing months are explicit. Annual summary is median of
++available monthly snapshots and includes coverage counts. No SOC-change inference.
++The dashboard reads default history output. A different --out is separate;
++to change windows, move/retain the original output and use a fresh directory.
++Catalog/Process live operation not exercised in the agent environment.
++
++## 3. Soil harmonization and 0–30 cm model
++
++Do not combine raw LUCAS, NEON, WoSIS or MapBiomas just because they all concern
++carbon. Review actual source field definitions and licensing first. The
++normalized measurement template research/measured_layers_template.csv requires
++documented fine-earth dry bulk density per fine-earth volume, coarse fragment
++volume %, organic carbon %, exact sample date, coordinate uncertainty <=30 m,
++mineral-soil depth reference, and source references. Layer stock:
++SOC_percent × BD_g_cm3 × depth_cm × (1 - coarse_volume_percent/100).
++A 1% SOC, 1.3 g/cm³, 30 cm fine-earth sample = 39 tC/ha.
++Reject incomplete layers, gaps, overlaps and depth extrapolation.
++```bat
++python research\prepare_measured_layers.py reviewed_layers.csv --depth 30 --out research\results\stock_candidates
++python research\copernicus\fuse_satellite.py --scope stock --profiles research\results\stock_candidates\candidates_0_30cm.csv --out research\results\stock_fusion --dry-run
++python research\copernicus\fuse_satellite.py --scope stock --profiles research\results\stock_candidates\candidates_0_30cm.csv --out research\results\stock_fusion
++python research\train_measured.py research\results\stock_fusion\fusion.csv --support POINT
++```
++Use full fusion.csv (not reduced model_input.csv). The template is deliberately
++empty; no invented measurements. The --depth 20 option is a distinct dataset
++and NOT compatible with the 0–30 trainer. WoSIS older or year-only measurements
++remain excluded from this recent strict-date Sentinel-2 branch. The 19-profile
++MapBiomas previous-year pilot remains exploratory; no conversion of year into
++fake sampling dates. The existing minimum 60 records/10 spatial groups is a
++software guard, not proof of sufficient scientific data. More geographically
++independent measured samples, including India, are needed.
++
++Trainer repairs missing schema import; requires measured stock, exact 0–30
++depth, prior 1–60 days, provenance and clear fraction. Models include mean,
++Ridge, Random Forest, XGBoost, LightGBM and CatBoost. ML models compared using
++the same outer folds and full feature set; CatBoost ablations include bands,
++spectral indices, geometry, neighbors, and combinations. Neighbor targets
++are drawn exclusively from the fit set, excluding self, same-day and future
++samples. Point geometry is effectively fixed, so polygon-only results should
++not be interpreted as farm-boundary evidence. GroupKFold by site or 0.5-degree
++cells reduces spatial leakage; nearby cells may still correlate. For paper,
++report site/country transfer, block sensitivity and independent India tests
++when enough data exists. Temporal feature ablation still requires repeated
++pre-sample satellite observations for the same measured profiles, not unrelated
++farm histories; no temporal-feature improvement claimed. Calibration is empirical
++residual quantile on separate fitting/calibration groups, not a guarantee of 90%
++coverage under spatial correlation. Export a separate FIELD model only if
++representative field composite labels exist; point model cannot quantify farm stock.
++
++## 4. Dashboard / MRV
++
++```bat
++python dashboard\run_dashboard.py
++```
++Open http://127.0.0.1:8010/dashboard/YOUR_FARM_ID.
++The dashboard no longer reads legacy demo SOC values or validation CSVs. Area
++uses authoritative GeoJSON properties. A model requires compatible artifacts
++and verified file hashes, provenance, scene sidecar hash, field support and
++better-than-mean validation for field prediction. POINT contextual estimates
++are separate. No stock/change/credit figures are invented when blocked.
++A baseline must include matched farm polygon hash, stock depth/support, prior
++date, source and locally hashed supporting document. Template fields:
++farm_id, geometry_sha256 (canonical sorted compact JSON SHA256 of geometry),
++target=SOC_Stock_0_30cm_tC_ha, sampling_design=REPRESENTATIVE_FIELD_COMPOSITE,
++stock_basis=FIXED_DEPTH_0_30_CM, soc_tC_ha, sample_date, source_reference,
++document (relative to dashboard/data/farms/<id>), document_sha256.
++Save only real baseline evidence as baseline_evidence.json under that folder.
++Stock difference × geodesic area × 44/12 is a signed fixed-depth model-based
++CO2 equivalent difference, NOT net verified removal or official credit.
++Prediction residual uncertainty is not propagated as change uncertainty.
++Greenness score is unitless max(0, NDVI) ×100. Old coefficient-based amounts
++(5.5, 2.5, 1.8) were heuristics, not physical or certified rates. No legacy
++estimated carbon amount is surfaced as an issued credit.
++
++## 5. Paper revision checklist
++
++- Merge overlapping related work/literature review; identify the integration
++  contribution, not invented novelty for SAM or CatBoost.
++- Document true spectral inputs, mask generation/voting, thresholds,
++  source IDs/units, sampling support, folds, seeds, model versions, file hashes.
++- Report the concentration experiment in a clearly labelled exploratory subsection
++  (negative R² included); leave stock prediction results absent until measured
++  stock experiments are completed.
++- Add the independent segmentation comparison and full measured stock comparative
++  and ablation tables only once run; retain unfavorable results.
++- Distinguish vegetation area/greenness, point/field SOC stock prediction, signed
++  fixed-depth stock change, and externally verified program issuance.
++- State remaining geographic transfer, soil-depth mismatch, calibration,
++  temporal-history, field-scale, and equivalence-of-soil-mass limitations.
++
++No manuscript claims of improved SAM/SILVIA, stock accuracy or verified credits
++are supported by this patch alone.
++
++## Tests in the agent environment
++
++Nine focused unit tests passed; dashboard route smoke test with fixture data,
++Python syntax compilation, JS syntax check, and historical monitor dry-run
++also passed. No real SAM GPU inference, remote CDSE calls, full stock model
++training or browser-based dashboard verification was done here. The CatBoost,
++XGBoost, LightGBM, rasterio and local SAM checkpoint were unavailable.
+diff --git a/dashboard/dashboard_server.py b/dashboard/dashboard_server.py
+index a374d4a..f7c54ec 100644
+--- a/dashboard/dashboard_server.py
++++ b/dashboard/dashboard_server.py
+@@ -1,5 +1,5 @@
+ from __future__ import annotations
+-import argparse, json
++import argparse, json, re
+ from pathlib import Path
+ from fastapi import FastAPI, HTTPException
+ from fastapi.responses import HTMLResponse, FileResponse
+@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
+ from greenledger_asset.observations import fetch_farm, fetch_observations, normalize_observation
+ from greenledger_asset.asset import build_carbon_asset
+ from greenledger_asset.ndvi import render_ndvi_png
+-from greenledger_asset.validation_api import validation_points
++
+ 
+ BASE = Path(__file__).resolve().parent
+ DATA = BASE / "data"
+@@ -17,19 +17,26 @@ app = FastAPI(title="GreenLedger Carbon Asset Dashboard", version="1.0.0")
+ app.mount("/static", StaticFiles(directory=STATIC), name="static")
+ 
+ 
+-def asset_inputs(farm_id):
+-    p = DATA / "farms" / farm_id / "asset_inputs.json"
++def safe_id(farm_id):
++    if not re.fullmatch(r"[A-Za-z0-9_-]+",farm_id): raise HTTPException(400,"Invalid farm ID")
++    return farm_id
++
++def baseline_inputs(farm_id):
++    p = DATA / "farms" / safe_id(farm_id) / "baseline_evidence.json"
+     if not p.exists(): return {}
+     return json.loads(p.read_text(encoding="utf-8"))
+ 
+ 
+ def validation_metrics():
+-    p = DATA / "validation" / "metrics.json"
+-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
++    try:
++        from greenledger_asset.operational import validation
++        return validation()
++    except Exception as e:
++        return {"available":False,"reason":f"Measured model unavailable: {type(e).__name__}"}
+ 
+ 
+ def ensure_ndvi_png(farm_id):
+-    d = DATA / "farms" / farm_id
++    d = DATA / "farms" / safe_id(farm_id)
+     npy = d / "ndvi.npy"
+     png = d / "ndvi.png"
+     if npy.exists() and (not png.exists() or npy.stat().st_mtime > png.stat().st_mtime):
+@@ -38,21 +45,30 @@ def ensure_ndvi_png(farm_id):
+ 
+ @app.get("/api/asset/{farm_id}")
+ def api_asset(farm_id: str):
++    safe_id(farm_id)
+     try:
+         farm = fetch_farm(MODULE0_URL, farm_id)
+         observations = fetch_observations(MODULE0_URL, farm_id)
+     except Exception as e:
+         raise HTTPException(502, f"Module 0 API unavailable: {e}")
+-    asset = build_carbon_asset(farm_id, farm, observations, asset_inputs(farm_id))
+-    return asset
++    try:
++        from greenledger_asset.operational import assess
++        assessment=assess(farm_id,farm,observations)
++    except Exception as e:
++        assessment={"limitations":[f"Measured model assessment unavailable: {type(e).__name__}"]}
++    try: baseline=baseline_inputs(farm_id)
++    except (ValueError,OSError): baseline={}
++    return build_carbon_asset(farm_id,farm,observations,assessment=assessment,
++                              baseline=baseline,baseline_dir=DATA/"farms"/farm_id)
+ 
+ @app.get("/api/observations/{farm_id}")
+ def api_observations(farm_id: str):
++    safe_id(farm_id)
+     try:
+         obs = fetch_observations(MODULE0_URL, farm_id)
+     except Exception as e:
+         raise HTTPException(502, f"Module 0 API unavailable: {e}")
+-    return [normalize_observation(x) for x in obs]
++    return sorted([normalize_observation(x) for x in obs if x.get("satellite_collection")=="sentinel-2-l2a" and x.get("scene_id")],key=lambda x:str(x["date"]))
+ 
+ @app.get("/api/validation")
+ def api_validation():
+@@ -60,7 +76,18 @@ def api_validation():
+ 
+ @app.get("/api/validation/points")
+ def api_validation_points():
+-    return validation_points(DATA / "validation" / "soc_validation.csv")
++    try:
++        from greenledger_asset.operational import points
++        return points()
++    except Exception:
++        return []
++
++@app.get("/api/history/{farm_id}")
++def api_history(farm_id: str):
++    safe_id(farm_id)
++    p=BASE.parent/"research"/"results"/"farm_history"/farm_id/"history.json"
++    if not p.exists(): return {"monthly":[],"annual":[]}
++    return json.loads(p.read_text(encoding="utf-8"))
+ 
+ @app.get("/api/ndvi/{farm_id}.png")
+ def api_ndvi(farm_id: str):
+@@ -70,6 +97,7 @@ def api_ndvi(farm_id: str):
+ 
+ @app.get("/dashboard/{farm_id}", response_class=HTMLResponse)
+ def dashboard(farm_id: str):
++    safe_id(farm_id)
+     html = (STATIC / "index.html").read_text(encoding="utf-8")
+     return html.replace("__FARM_ID__", farm_id)
+ 
+diff --git a/dashboard/greenledger_asset/asset.py b/dashboard/greenledger_asset/asset.py
+index 65bf708..ba9f9bc 100644
+--- a/dashboard/greenledger_asset/asset.py
++++ b/dashboard/greenledger_asset/asset.py
+@@ -1,86 +1,83 @@
+-from __future__ import annotations
+-from typing import Any
+-from datetime import datetime, timezone
+-
++"""Dashboard summary; estimates require measured-model evidence, never legacy demo inputs."""
++from datetime import datetime, timezone, date
++import hashlib, json, math
++from pathlib import Path
+ 
+ def _num(x):
+     try:
+-        return float(x) if x is not None else None
+-    except (TypeError, ValueError):
+-        return None
+-
++        n=float(x)
++        return n if math.isfinite(n) else None
++    except (TypeError,ValueError): return None
+ 
+-def area_ha_from_farm(farm: dict):
+-    for k in ("area_ha", "farm_area_ha", "geodesic_area_ha"):
+-        if _num(farm.get(k)) is not None:
+-            return _num(farm[k])
++def area_ha_from_farm(farm):
++    props=farm.get('properties',farm)
++    for key in ('area_ha','farm_area_ha','geodesic_area_ha'):
++        n=_num(props.get(key))
++        if n is not None and n>0: return n
+     return None
+ 
++def digest_json(d): return hashlib.sha256(json.dumps(d,sort_keys=True,default=str,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+ 
+-def build_carbon_asset(farm_id: str, farm: dict, observations: list[dict], inputs: dict | None = None):
+-    inputs = inputs or {}
+-    area = _num(inputs.get("area_ha")) or area_ha_from_farm(farm)
+-    normalized = []
+-    for o in observations:
+-        date = o.get("observation_date") or o.get("date") or o.get("observed_at")
+-        ndvi = _num(o.get("mean_ndvi"))
+-        cov = _num(o.get("vegetation_coverage_pct", o.get("veg_coverage_pct")))
+-        normalized.append({"date": date, "mean_ndvi": ndvi, "coverage": cov})
+-    normalized = [x for x in normalized if x["mean_ndvi"] is not None or x["date"] is not None]
+-    normalized.sort(key=lambda x: str(x["date"] or ""))
+-
+-    baseline = _num(inputs.get("baseline_soc_tC_ha"))
+-    project = _num(inputs.get("project_soc_tC_ha"))
+-    uncertainty = _num(inputs.get("soc_uncertainty_pct"))
+-    soc_change = project - baseline if project is not None and baseline is not None else None
+-    co2e = soc_change * area * 44.0 / 12.0 if soc_change is not None and area is not None else None
+-    conservative = co2e * max(0.0, 1.0 - uncertainty / 100.0) if co2e is not None and uncertainty is not None else None
+-
+-    latest = normalized[-1] if normalized else {}
+-    status = inputs.get("status") or ("ESTIMATED" if project is not None else "GREENERY_ONLY")
+-
+-    # Platform score is intentionally separate from carbon quantity.
+-    # It is a presentation indicator, not a credit amount.
+-    ndvi_component = None
+-    if latest.get("mean_ndvi") is not None:
+-        ndvi_component = max(0.0, min(100.0, (latest["mean_ndvi"] + 1.0) * 50.0))
+-    score = _num(inputs.get("carbon_score_100"))
+-    if score is None and ndvi_component is not None and project is not None:
+-        # Only a neutral presentation index: SOC level is normalized against optional reference bounds.
+-        lo = _num(inputs.get("soc_reference_low_tC_ha"))
+-        hi = _num(inputs.get("soc_reference_high_tC_ha"))
+-        soc_component = ((project - lo) / (hi - lo) * 100.0) if lo is not None and hi is not None and hi > lo else None
+-        score = 0.60 * max(0.0, min(100.0, soc_component)) + 0.40 * ndvi_component if soc_component is not None else None
++def baseline_evidence(farm_id,farm,record,folder,observation_date):
++    """Local baseline provenance gate; documentary evidence is not independent verification."""
++    if not isinstance(record,dict) or not record: raise ValueError('Measured baseline evidence not supplied')
++    if folder is None: raise ValueError('Baseline evidence directory not supplied')
++    expected={'farm_id':farm_id,'geometry_sha256':digest_json(farm.get('geometry')),
++              'target':'SOC_Stock_0_30cm_tC_ha','sampling_design':'REPRESENTATIVE_FIELD_COMPOSITE',
++              'stock_basis':'FIXED_DEPTH_0_30_CM'}
++    if any(record.get(k)!=v for k,v in expected.items()): raise ValueError('Baseline farm, polygon, target or support does not match')
++    value=_num(record.get('soc_tC_ha')); stamp=date.fromisoformat(record['sample_date'])
++    if value is None or value<0 or not record.get('source_reference') or stamp>=date.fromisoformat(str(observation_date)[:10]):
++        raise ValueError('Baseline value, date or source invalid')
++    folder=Path(folder).resolve(); path=(folder/record['document']).resolve()
++    if not path.is_relative_to(folder) or not path.is_file(): raise ValueError('Baseline evidence file unavailable')
++    if hashlib.sha256(path.read_bytes()).hexdigest()!=record.get('document_sha256'): raise ValueError('Baseline document hash mismatch')
++    return value
+ 
+-    return {
+-        "result_type": "GREENLEDGER_CARBON_ASSET_ESTIMATE",
+-        "farm_id": farm_id,
+-        "farm_name": farm.get("farm_name") or farm.get("name"),
+-        "area_ha": area,
+-        "latest_mean_ndvi": latest.get("mean_ndvi"),
+-        "latest_vegetation_coverage_pct": latest.get("coverage"),
+-        "ndvi_observation_count": len(normalized),
+-        "baseline_soc_tC_ha": baseline,
+-        "project_soc_tC_ha": project,
+-        "soc_change_tC_ha": soc_change,
+-        "estimated_removal_tCO2e": co2e,
+-        "conservative_removal_tCO2e": conservative,
+-        "uncertainty_pct": uncertainty,
+-        "carbon_score_100": score,
+-        "model_name": inputs.get("model_name"),
+-        "model_version": inputs.get("model_version"),
+-        "model_validation_mae_tC_ha": _num(inputs.get("model_validation_mae_tC_ha")),
+-        "model_validation_rmse_tC_ha": _num(inputs.get("model_validation_rmse_tC_ha")),
+-        "model_validation_r2": _num(inputs.get("model_validation_r2")),
+-        "spatial_neighbor_count": int(inputs.get("spatial_neighbor_count", 0) or 0),
+-        "nearest_neighbor_km": _num(inputs.get("nearest_neighbor_km")),
+-        "spatial_weighted_soc_tC_ha": _num(inputs.get("spatial_weighted_soc_tC_ha")),
+-        "methodology_id": inputs.get("methodology_id"),
+-        "methodology_version": inputs.get("methodology_version"),
+-        "status": status,
+-        "limitations": inputs.get("limitations", [
+-            "This is an estimate/presentation asset, not an official issued carbon credit.",
+-            "Carbon quantity depends on the validity of the SOC model, baseline and MRV evidence.",
+-        ]),
+-        "generated_at": datetime.now(timezone.utc).isoformat(),
+-    }
++def build_carbon_asset(farm_id,farm,observations,inputs=None,*,assessment=None,baseline=None,baseline_dir=None):
++    # inputs retained for backwards compatibility but untrusted pre-filled quantities are never used.
++    props=farm.get('properties',farm)
++    area=area_ha_from_farm(farm)
++    observations=[o for o in observations if o.get('observation_date') and o.get('satellite_collection')=='sentinel-2-l2a' and o.get('scene_id')]
++    observations.sort(key=lambda o:str(o['observation_date']))
++    latest=observations[-1] if observations else {}
++    a=assessment or {}
++    checks=dict(a.get('checks',{})); limitations=list(a.get('limitations',[]))
++    if not a: limitations.append('No measured SOC model assessment. Legacy demonstration quantities excluded.')
++    ndvi=_num(latest.get('mean_ndvi'))
++    if ndvi is not None and not -1<=ndvi<=1: ndvi=None
++    cov=_num(latest.get('vegetation_coverage_pct'))
++    if cov is not None and not 0<=cov<=100: cov=None
++    # Never substitute contextual POINT prediction or an arbitrary asset_inputs.json value.
++    project=_num(a.get('project_soc_tC_ha'))
++    if not (a.get('prediction_support')=='FIELD' and checks.get('field_support_matches')
++            and checks.get('model_outperforms_mean') and checks.get('measured_model_available')
++            and a.get('model_target')=='SOC_Stock_0_30cm_tC_ha' and project is not None and project>=0):
++        project=None
++    base=change=co2=None
++    if project is not None:
++        try:
++            base=baseline_evidence(farm_id,farm,baseline,baseline_dir,latest.get('observation_date'))
++            checks['baseline_soc_documented']=True
++            change=project-base
++            if area is not None: co2=change*area*44/12
++            limitations.append('Signed fixed-depth model-based stock difference only; not verified net sequestration. Equivalent-soil-mass and GHG accounting may be required.')
++        except (ValueError,KeyError,TypeError,OSError) as e: limitations.append(str(e))
++    else: limitations.append('No eligible field-support stock prediction; farm carbon outcome withheld.')
++    checks['independent_verification']=False
++    checks['official_credit_issuance']=False
++    result=dict(result_type='GREENLEDGER_CARBON_ASSET_ESTIMATE',farm_id=farm_id,farm_name=props.get('farm_name'),
++                area_ha=area,latest_mean_ndvi=ndvi,latest_vegetation_coverage_pct=cov,
++                ndvi_observation_count=len(observations),baseline_soc_tC_ha=base,project_soc_tC_ha=project,
++                soc_change_tC_ha=change,estimated_removal_tCO2e=co2,conservative_removal_tCO2e=None,uncertainty_pct=None,
++                carbon_score_100=max(0,ndvi)*100 if ndvi is not None else None,
++                carbon_score_definition='Unitless greenness index; not carbon mass',
++                status='ESTIMATE_ONLY' if project is not None else 'VEGETATION_ONLY',official_credits=None,
++                checks=checks,limitations=limitations,generated_at=datetime.now(timezone.utc).isoformat())
++    for key in ('model_name','model_version','model_target','prediction_support','contextual_soc_tC_ha',
++                'soc_prediction_lower_tC_ha','soc_prediction_upper_tC_ha','model_validation_mae_tC_ha',
++                'model_validation_rmse_tC_ha','model_validation_r2','spatial_neighbor_count','nearest_neighbor_km',
++                'spatial_weighted_soc_tC_ha','prediction_interval_coverage','image_sha256','reference_sha256','satellite_features'):
++        result[key]=a.get(key)
++    result['evidence_sha256']=digest_json(result)
++    return result
+diff --git a/dashboard/greenledger_asset/observations.py b/dashboard/greenledger_asset/observations.py
+index ed43b13..50d7ecd 100644
+--- a/dashboard/greenledger_asset/observations.py
++++ b/dashboard/greenledger_asset/observations.py
+@@ -1,6 +1,5 @@
+ from __future__ import annotations
+ from typing import Any
+-import requests
+ 
+ 
+ def _unwrap_json(value: Any):
+@@ -12,6 +11,7 @@ def _unwrap_json(value: Any):
+ 
+ 
+ def _get(base: str, path: str):
++    import requests
+     r = requests.get(f"{base.rstrip('/')}{path}", timeout=30)
+     r.raise_for_status()
+     return r.json()
+diff --git a/dashboard/greenledger_asset/operational.py b/dashboard/greenledger_asset/operational.py
+index 343e58f..4c29e30 100644
+--- a/dashboard/greenledger_asset/operational.py
++++ b/dashboard/greenledger_asset/operational.py
+@@ -10,13 +10,14 @@ ROOT=Path(__file__).resolve().parents[2]; RESEARCH=ROOT/'research'
+ if str(RESEARCH) not in sys.path: sys.path.insert(0,str(RESEARCH))
+ from satellite_features import local,support
+ from train_measured import neighbor, digest
+-from catboost import CatBoostRegressor
++
+ 
+ def model_metadata(kind):
+     folder=RESEARCH/'models'/kind.lower(); f=folder/'metadata.json'
+     if not f.exists(): return None
+     m=json.loads(f.read_text());
+     if m.get('feature_version')!='CDSE_LAND_10M_V1': raise ValueError('Model trained with different or unspecified spectral preprocessing; retrain with the Copernicus update')
++    if m.get('folds_sha256') is None or digest(folder/'folds.csv')!=m.get('folds_sha256'): raise ValueError('Missing or changed spatial fold evidence; retrain with review update')
+     if m.get('target')!='SOC_Stock_0_30cm_tC_ha' or m.get('support_type')!=kind or m.get('source_status')!='MEASUREMENT_PROVENANCE_SUPPLIED_NOT_INDEPENDENTLY_VERIFIED': raise ValueError('Incompatible model metadata')
+     for name,key in [('model.cbm','model_sha256'),('reference.csv','reference_sha256'),('predictions.csv','predictions_sha256'),('comparison.csv','comparison_sha256')]:
+         if digest(folder/name)!=m.get(key): raise ValueError(f'Model evidence hash mismatch: {name}')
+@@ -44,6 +45,7 @@ def assess(farm_id,farm,observations):
+     if poly is not None:
+         ar,per=Geod(ellps='WGS84').geometry_area_perimeter(poly); result.update(polygon_perimeter_km=per/1000,polygon_compactness=4*np.pi*abs(ar)/per**2 if per else None)
+     if not checks['farm_polygon_registered']: result['limitations'].append('A registered polygon is required for farm-level assessment.'); return result
++    observations=[o for o in observations if o.get('satellite_collection')=='sentinel-2-l2a' and o.get('scene_id') and o.get('observation_date')]
+     latest=max(observations,key=lambda x:x.get('observation_date',''),default={}); result['satellite_features']={'scene_id':latest.get('scene_id'),'observation_date':latest.get('observation_date')}
+     if not latest: result['limitations'].append('No linked Sentinel-2 observation. Run Module 1.'); return result
+     try:
+@@ -54,7 +56,12 @@ def assess(farm_id,farm,observations):
+         if not (m['fit_lat_min']<=lat<=m['fit_lat_max'] and m['fit_lon_min']<=lon<=m['fit_lon_max']): raise ValueError('Farm lies outside fitting-data geographic bounding box')
+         row={'profile_id':farm_id,'latitude':lat,'longitude':lon,'sample_date':day,'support_type':kind,'geometry_json':geom}
+         image=Path(latest['image_path']); image=image if image.is_absolute() else ROOT/'module1'/image
+-        features,clear=local(image,support(row)); n=neighbor(row,ref); values={**features,**n}; model=CatBoostRegressor(); model.load_model(str(folder/'model.cbm')); pred=max(0,float(model.predict(pd.DataFrame([values])[m['feature_columns']])[0])); radius=m['calibration_radius_tC_ha']; lower=max(0,pred-radius); upper=pred+radius
++        sidecar=image.with_suffix('.json')
++        if not sidecar.exists(): raise ValueError('Satellite acquisition evidence sidecar is missing; run daily monitor')
++        e=json.loads(sidecar.read_text())
++        if e.get('scene_id')!=latest.get('scene_id') or e.get('raster_sha256')!=digest(image): raise ValueError('Satellite scene/raster evidence mismatch')
++        features,clear=local(image,support(row)); n=neighbor(row,ref); values={**features,**n}; from catboost import CatBoostRegressor
++        model=CatBoostRegressor(); model.load_model(str(folder/'model.cbm')); pred=max(0,float(model.predict(pd.DataFrame([values])[m['feature_columns']])[0])); radius=m['calibration_radius_tC_ha']; lower=max(0,pred-radius); upper=pred+radius
+         result.update(model_name='CatBoost spatial + Sentinel-2',model_target=m['target'],model_version=m['model_sha256'][:12],model_uses_spatial_neighbour_features=True,model_validation_mae_tC_ha=m['mae_tC_ha'],model_validation_rmse_tC_ha=m['rmse_tC_ha'],model_validation_r2=m['r2'],spatial_neighbor_count=n['neighbor_count'],nearest_neighbor_km=None if np.isnan(n['nearest_distance_km']) else n['nearest_distance_km'],spatial_weighted_soc_tC_ha=None if np.isnan(n['neighbor_soc_weighted_mean']) else n['neighbor_soc_weighted_mean'],neighbor_reference_quality=m['source_status'],satellite_features={**result['satellite_features'],**features,'clear_fraction':clear},prediction_support=kind,contextual_soc_tC_ha=pred,soc_prediction_lower_tC_ha=lower,soc_prediction_upper_tC_ha=upper,uncertainty_source='Separate spatial group calibration, empirical 90% target',prediction_interval_coverage=m['coverage'],model_provenance=m,reference_sha256=m['reference_sha256'],image_sha256=digest(image))
+         checks['uncertainty_available']=True
+         if kind=='FIELD' and m['outperforms_mean'] and n['neighbor_count']>0: result['project_soc_tC_ha']=pred
+diff --git a/dashboard/static/index.html b/dashboard/static/index.html
+index ba565f2..fb8a733 100644
+--- a/dashboard/static/index.html
++++ b/dashboard/static/index.html
+@@ -16,6 +16,8 @@ body{margin:0;font-family:Inter,Segoe UI,Arial,sans-serif;background:#f4f7f5;col
+ <section class="card wide"><h2>🌍 Actual vs predicted SOC</h2><div id="valText" class="notice">Validation data not loaded.</div><div class="chart"><canvas id="socChart"></canvas></div></section>
+ <section class="card"><h2>Baseline vs current SOC</h2><div class="chart"><canvas id="baselineChart"></canvas></div></section>
+ <section class="card"><h2>Model & spatial evidence</h2><div id="modelInfo"></div></section>
++<section class="card wide"><h2>Historical monitoring</h2><div id="historyText" class="notice"></div><div class="chart"><canvas id="historyChart"></canvas></div></section>
++<section class="card wide"><h2>Evidence and limitations</h2><div id="checks"></div><div id="limits"></div><p class="small" id="hash"></p></section>
+ <section class="card wide"><h2>What makes this asset explainable?</h2><div class="notice">GreenLedger does not rely on one number. The dashboard shows the satellite-derived greenery evidence, the historical observation trend, SOC model validation, baseline-to-current SOC change, spatial-neighbor evidence, uncertainty, and methodology/status information.</div><p class="small">A carbon asset estimate is not automatically an official carbon credit. Verification and issuance remain external to this software.</p></section>
+ </div></div>
+ <script>
+@@ -27,15 +29,21 @@ async function get(p){let r=await fetch(p);if(!r.ok)throw Error(await r.text());
+ function card(label,value,unit=''){return `<div><div class="muted">${label}</div><div class="v">${value}${unit?` <span class="small">${unit}</span>`:''}</div></div>`}
+ async function load(){
+  try{
+-  const [a,o,v,pts]=await Promise.all([get('/api/asset/'+FARM),get('/api/observations/'+FARM),get('/api/validation'),get('/api/validation/points')]);
++  const [a,o,v,pts,h]=await Promise.all([get('/api/asset/'+FARM),get('/api/observations/'+FARM),get('/api/validation'),get('/api/validation/points'),get('/api/history/'+FARM)]);
+   document.getElementById('status').textContent=a.status||'ESTIMATED'; document.getElementById('title').textContent='Farm '+FARM+(a.farm_name?' · '+a.farm_name:'');
+-  document.getElementById('asset').innerHTML=card('Area',fmt(a.area_ha),'ha')+card('Estimated SOC',fmt(a.project_soc_tC_ha),'tC/ha')+card('SOC change',fmt(a.soc_change_tC_ha),'tC/ha')+card('Estimated carbon outcome',fmt(a.estimated_removal_tCO2e),'tCO₂e')+card('Conservative outcome',fmt(a.conservative_removal_tCO2e),'tCO₂e')+card('Uncertainty',fmt(a.uncertainty_pct),'%')+card('Carbon Score',fmt(a.carbon_score_100),'/100')+card('NDVI observations',a.ndvi_observation_count);
++  document.getElementById('asset').innerHTML=card('Area',fmt(a.area_ha),'ha')+card('Estimated SOC',fmt(a.project_soc_tC_ha),'tC/ha')+card('SOC change',fmt(a.soc_change_tC_ha),'tC/ha')+card('Signed stock change CO₂e',fmt(a.estimated_removal_tCO2e),'tCO₂e')+card('Contextual SOC',fmt(a.contextual_soc_tC_ha),'tC/ha')+card('Stock prediction interval',a.soc_prediction_lower_tC_ha==null?'—':fmt(a.soc_prediction_lower_tC_ha)+' – '+fmt(a.soc_prediction_upper_tC_ha),'tC/ha')+card('Greenness index',fmt(a.carbon_score_100),'/100')+card('NDVI observations',a.ndvi_observation_count);
+   document.getElementById('ndvi').textContent=fmt(a.latest_mean_ndvi,3); document.getElementById('coverage').textContent=fmt(a.latest_vegetation_coverage_pct,1)+'%';
+   const img=document.getElementById('ndviImg'); img.src='/api/ndvi/'+FARM+'.png'; img.onerror=()=>{img.style.display='none'};
+-  new Chart(document.getElementById('ndviChart'),{type:'line',data:{labels:o.map(x=>x.date||'unknown'),datasets:[{label:'Mean NDVI',data:o.map(x=>x.mean_ndvi)}]},options:{responsive:true,maintainAspectRatio:false}});ndviChart=true;
+-  if(v.available!==false && v.rows){document.getElementById('valText').innerHTML=`Rows: <b>${v.rows}</b> · MAE: <b>${fmt(v.mae_tC_ha)}</b> tC/ha · RMSE: <b>${fmt(v.rmse_tC_ha)}</b> tC/ha · R²: <b>${fmt(v.r2,3)}</b>`} else document.getElementById('valText').textContent='Add a real validation CSV and run scripts/evaluate_soc.py to populate this evidence.';
+-  if(pts.length){new Chart(document.getElementById('socChart'),{type:'scatter',data:{datasets:[{label:'Actual vs predicted SOC',data:pts.map(x=>({x:x.actual,y:x.predicted}))}]},options:{responsive:true,maintainAspectRatio:false,scales:{x:{title:{display:true,text:'Actual SOC (tC/ha)'}},y:{title:{display:true,text:'Predicted SOC (tC/ha)'}}}}});}
+-  if(a.baseline_soc_tC_ha!=null && a.project_soc_tC_ha!=null)new Chart(document.getElementById('baselineChart'),{type:'bar',data:{labels:['Baseline','Current estimate'],datasets:[{label:'SOC stock (tC/ha)',data:[a.baseline_soc_tC_ha,a.project_soc_tC_ha]}]},options:{responsive:true,maintainAspectRatio:false}});
++  if(typeof Chart!=='undefined')new Chart(document.getElementById('ndviChart'),{type:'line',data:{labels:o.map(x=>x.date||'unknown'),datasets:[{label:'Mean NDVI',data:o.map(x=>x.mean_ndvi)}]},options:{responsive:true,maintainAspectRatio:false}});ndviChart=true;
++  if(v.available!==false && v.rows){document.getElementById('valText').innerHTML=`Rows: <b>${v.rows}</b> · MAE: <b>${fmt(v.mae_tC_ha)}</b> tC/ha · RMSE: <b>${fmt(v.rmse_tC_ha)}</b> tC/ha · R²: <b>${fmt(v.r2,3)}</b>`} else document.getElementById('valText').textContent=v.reason||'No measured-data model validation available.';
++  if(pts.length && typeof Chart!=='undefined'){new Chart(document.getElementById('socChart'),{type:'scatter',data:{datasets:[{label:'Actual vs predicted SOC',data:pts.map(x=>({x:x.actual,y:x.predicted}))}]},options:{responsive:true,maintainAspectRatio:false,scales:{x:{title:{display:true,text:'Actual SOC (tC/ha)'}},y:{title:{display:true,text:'Predicted SOC (tC/ha)'}}}}});}
++  if(a.baseline_soc_tC_ha!=null && a.project_soc_tC_ha!=null && typeof Chart!=='undefined')new Chart(document.getElementById('baselineChart'),{type:'bar',data:{labels:['Baseline','Current estimate'],datasets:[{label:'SOC stock (tC/ha)',data:[a.baseline_soc_tC_ha,a.project_soc_tC_ha]}]},options:{responsive:true,maintainAspectRatio:false}});
++  document.getElementById('checks').innerHTML=Object.entries(a.checks||{}).map(([k,v])=>'<span class="pill">'+esc(k.replaceAll('_',' '))+': '+(v?'Yes':'Not established')+'</span>').join(' ');
++  document.getElementById('limits').innerHTML='<ul>'+ (a.limitations||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
++  document.getElementById('hash').textContent='Evidence SHA-256: '+(a.evidence_sha256||'Unavailable');
++  const months=h.monthly||[]; const count=months.filter(x=>x.status==='MATCHED').length;
++  document.getElementById('historyText').textContent=months.length?count+' / '+months.length+' monthly snapshots matched. Missing months are not imputed.':'No historical backfill acquired yet.';
++  if(months.length && typeof Chart!=='undefined')new Chart(document.getElementById('historyChart'),{type:'line',data:{labels:months.map(x=>x.month),datasets:[{label:'Monthly selected scene NDVI',data:months.map(x=>x.status==='MATCHED'?x.ndvi_mean:null),spanGaps:false}]},options:{responsive:true,maintainAspectRatio:false}});
+   document.getElementById('modelInfo').innerHTML=`<p><b>Model:</b> ${esc(a.model_name||'Not supplied')}</p><p><b>Version:</b> ${esc(a.model_version||'Not supplied')}</p><p><b>Validation MAE:</b> ${fmt(a.model_validation_mae_tC_ha)} tC/ha</p><p><b>Validation RMSE:</b> ${fmt(a.model_validation_rmse_tC_ha)} tC/ha</p><p><b>Validation R²:</b> ${fmt(a.model_validation_r2,3)}</p><p><b>Spatial neighbors:</b> ${a.spatial_neighbor_count||0}</p><p><b>Nearest observed point:</b> ${fmt(a.nearest_neighbor_km)} km</p><p><b>Spatial weighted SOC:</b> ${fmt(a.spatial_weighted_soc_tC_ha)} tC/ha</p><p><b>Methodology:</b> ${esc(a.methodology_id||'Not supplied')} ${esc(a.methodology_version||'')}</p>`;
+  }catch(e){document.getElementById('msg').innerHTML='<p class="error">'+esc(e.message)+'</p>'}
+ }
+diff --git a/dashboard/tests/test_asset.py b/dashboard/tests/test_asset.py
+index 14e12a7..5f379cf 100644
+--- a/dashboard/tests/test_asset.py
++++ b/dashboard/tests/test_asset.py
+@@ -1,6 +1,8 @@
+ from greenledger_asset.asset import build_carbon_asset
+ 
+-def test_asset_math():
+-    a=build_carbon_asset('F1', {'area_ha':10}, [], {'baseline_soc_tC_ha':40,'project_soc_tC_ha':42})
+-    assert round(a['soc_change_tC_ha'],2)==2
+-    assert round(a['estimated_removal_tCO2e'],2)==73.33
++def test_legacy_demo_not_used():
++    a=build_carbon_asset('F1', {'properties':{'area_ha':10}}, [], {'baseline_soc_tC_ha':40,'project_soc_tC_ha':42})
++    assert a['area_ha']==10
++    assert a['soc_change_tC_ha'] is None
++    assert a['estimated_removal_tCO2e'] is None
++    assert a['official_credits'] is None
+diff --git a/module1/module1.py b/module1/module1.py
+index ccdab8f..7d645b2 100644
+--- a/module1/module1.py
++++ b/module1/module1.py
+@@ -8,6 +8,8 @@
+ # ==============================================================
+ 
+ import os, json, warnings
++from functools import lru_cache
++import hashlib
+ try:
+     from dotenv import load_dotenv
+     load_dotenv()
+@@ -109,7 +111,7 @@ class SILVIAConfig:
+     VOTING_IS = 'ALL'
+     VOTING_IM = 'ANY'
+ 
+-    # ── Carbon Rates (IPCC, tons CO2/ha/yr) ───────────────────
++    # ── Legacy illustrative coefficients (NOT scientific carbon rates) ──
+     CARBON_RATES = {
+         'high_veg':   5.5,
+         'medium_veg': 2.5,
+@@ -425,7 +427,7 @@ class SILVIAPreprocessor:
+                    apply_salt_pepper=True,
+                    apply_edge=False,
+                    apply_contrast=True,
+-                   nir_band=None):
++                   nir_band=None, reflectance_bands=None):
+         """
+         Full SILVIA preprocessing pipeline.
+         Returns dict of all image representations for SAM.
+@@ -467,7 +469,16 @@ class SILVIAPreprocessor:
+                 nir_band, (image.shape[1], image.shape[0]),
+                 interpolation=cv2.INTER_AREA
+             )
+-        indices = self.compute_vegetation_indices(image, nir_band=nir_resized)
++        if reflectance_bands is not None:
++            # Keep image enhancement for SAM only. Spectral ratios must use
++            # physical red/NIR reflectance on the same scale, not CLAHE RGB.
++            spectral_rgb=np.stack([reflectance_bands[k] for k in ('red','green','blue')],axis=-1).astype(np.float32)
++            if spectral_rgb.shape[:2]!=image.shape[:2]:
++                spectral_rgb=cv2.resize(spectral_rgb,(image.shape[1],image.shape[0]),interpolation=cv2.INTER_AREA)
++            if nir_resized is None: raise ValueError('NIR reflectance required for real NDVI')
++            indices = self.compute_vegetation_indices(spectral_rgb,nir_band=nir_resized)
++        else:
++            indices = self.compute_vegetation_indices(image, nir_band=nir_resized)
+ 
+         # ── Build all SAM input representations ──
+         # Paper uses: RGB image, B channel, ExG index
+@@ -1387,7 +1398,7 @@ class SILVIAPipeline:
+         self.fusion       = fusion
+         self.carbon       = carbon_eng
+ 
+-    def run(self, image_path_or_array, area_ha=1.0, verbose=True, nir_band=None):
++    def run(self, image_path_or_array, area_ha=1.0, verbose=True, nir_band=None, reflectance_bands=None):
+         if verbose:
+             print('\n' + '='*65)
+             print('🌿 SILVIA Pipeline — Processing')
+@@ -1400,7 +1411,7 @@ class SILVIAPipeline:
+             apply_salt_pepper=True,
+             apply_edge=False,
+             apply_contrast=True,
+-            nir_band=nir_band
++            nir_band=nir_band, reflectance_bands=reflectance_bands
+         )
+ 
+         selected_reps = {}
+@@ -1941,9 +1952,18 @@ def load_sentinel_observation(path):
+     return rgb8, {"blue":blue, "green":green, "red":red, "nir":nir}, scl
+ 
+ 
+-def process_observation(farm, scene, image_path, crop_name=None):
++@lru_cache(maxsize=4)
++def _checkpoint_digest(path, size, mtime_ns):
++    h=hashlib.sha256()
++    with open(path,'rb') as f:
++        for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
++    return h.hexdigest()
++
++
++def process_observation(farm, scene, image_path, crop_name=None, *, evidence_only=False, evidence_dir=None):
+     rgb, bands, scl = load_sentinel_observation(image_path)
+     H, W = rgb.shape[:2]
++    if cfg.SCALE_PERCENT!=100: raise ValueError('Operational mask alignment requires SCALE_PERCENT=100')
+     image_area_ha = H * W * (obs_cfg.RESOLUTION_M ** 2) / 10000.0
+ 
+     # Existing SAM/SILVIA inference; no retraining.
+@@ -1951,7 +1971,7 @@ def process_observation(farm, scene, image_path, crop_name=None):
+         rgb,
+         area_ha=farm["area_ha"] or image_area_ha,
+         verbose=True,
+-        nir_band=bands["nir"],
++        nir_band=bands["nir"], reflectance_bands=bands,
+     )
+ 
+     # Robust vegetation-area calculation based on real NIR/Red NDVI.
+@@ -1990,9 +2010,10 @@ def process_observation(farm, scene, image_path, crop_name=None):
+         if src.crs is None or not src.crs.is_projected: raise ValueError('Projected metric raster required')
+         pixel_area_m2 = abs(src.transform.a * src.transform.e - src.transform.b * src.transform.d)
+         profile = src.profile.copy()
+-    dashboard_dir = Path(__file__).resolve().parents[1] / 'dashboard' / 'data' / 'farms' / farm['farm_id']
++    dashboard_dir = Path(evidence_dir) if evidence_only and evidence_dir else Path(__file__).resolve().parents[1] / 'dashboard' / 'data' / 'farms' / farm['farm_id']
++    if evidence_only and not evidence_dir: raise ValueError('Separate evaluation output folder required')
+     dashboard_dir.mkdir(parents=True, exist_ok=True)
+-    np.save(dashboard_dir / 'ndvi.npy', np.where(valid,ndvi,np.nan).astype(np.float32))
++    if not evidence_only: np.save(dashboard_dir / 'ndvi.npy', np.where(valid,ndvi,np.nan).astype(np.float32))
+     def union(masks):
+         out = np.zeros(ndvi.shape,dtype=bool)
+         for m in masks: out |= np.asarray(m['segmentation'],dtype=bool)
+@@ -2001,14 +2022,24 @@ def process_observation(farm, scene, image_path, crop_name=None):
+     fused = union(pipeline_result['voted_masks']) & valid
+     # Keep the spectral baseline separate from SAM and SILVIA for ablation.
+     # SAM is class-agnostic; its RGB union is an explicitly defined baseline.
+-    import hashlib
+     scene_id = str(scene.get('id') or scene['properties']['datetime'])
+     mask_name = 'segmentation_' + hashlib.sha256(scene_id.encode()).hexdigest()[:16] + '.tif'
+     profile.update(count=4,dtype='uint8',nodata=None,compress='deflate')
++    checkpoint_hash='FALLBACK_NOT_SAM'
++    if mask_generator.generator is not None:
++        st=cfg.SAM_CHECKPOINT.stat()
++        checkpoint_hash=_checkpoint_digest(str(cfg.SAM_CHECKPOINT.resolve()),st.st_size,st.st_mtime_ns)
+     with rasterio.open(dashboard_dir/mask_name,'w',**profile) as dst:
+         dst.write(np.stack([veg,rgb_union,fused,valid]).astype('uint8'))
+         for i,name in enumerate(['NDVI threshold','SAM RGB union','SAM+SILVIA','valid polygon pixels'],1): dst.set_band_description(i,name)
+-        dst.update_tags(scene_id=scene_id,segmentation_backend='SAM' if mask_generator.generator is not None else 'FALLBACK_NOT_SAM')
++        dst.update_tags(scene_id=scene_id,segmentation_backend='SAM' if mask_generator.generator is not None else 'FALLBACK_NOT_SAM',
++                        rgb_union_is_class_agnostic='true', ndvi_threshold='0.1', spectral_input='RAW_REFLECTANCE_V2',
++                        input_sha256=hashlib.sha256(Path(image_path).read_bytes()).hexdigest(),
++                        pipeline_code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
++                        sam_checkpoint_sha256=checkpoint_hash,sam_model_type=cfg.SAM_MODEL_TYPE, fast_mode=str(cfg.SAM_FAST_MODE),
++                        voting_is=cfg.VOTING_IS,voting_im=cfg.VOTING_IM,
++                        spectral_threshold=str(cfg.SPECTRAL_VEG_THRESHOLD),
++                        spectral_min_coverage=str(cfg.SPECTRAL_MIN_COVERAGE))
+     veg_area_m2 = float(veg.sum()*pixel_area_m2)
+     veg_area_ha = veg_area_m2/10000
+     coverage = float(veg.sum()/valid.sum()*100)
+@@ -2041,6 +2072,8 @@ def process_observation(farm, scene, image_path, crop_name=None):
+         "area_source": "NDVI >= 0.1",
+     }
+ 
++    if evidence_only:
++        return {**observation,'segmentation_path':str(dashboard_dir/mask_name)}
+     # Persist observation through Module 0 DB API.
+     r = requests.post(f"{obs_cfg.FARM_API}/api/observations", json=observation, timeout=60)
+     r.raise_for_status()
+diff --git a/mrv/greenledger_mrv/methodology.py b/mrv/greenledger_mrv/methodology.py
+index 5dc7fb3..fa4ab4d 100644
+--- a/mrv/greenledger_mrv/methodology.py
++++ b/mrv/greenledger_mrv/methodology.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ from dataclasses import dataclass
+ from typing import Dict, Any, List, Optional
++from math import isfinite
+ from .soc import soc_change_tC_ha, carbon_to_co2e
+ from .models import MRVResult, ModelPrediction
+ 
+@@ -22,6 +23,10 @@ class MRVEngine:
+     def quantify(self, farm_id: str, area_ha: float, baseline_soc: Optional[float], prediction: ModelPrediction,
+                  uncertainty_pct: Optional[float]=None, eligibility: bool=False, baseline_ok: bool=False,
+                  additionality_ok: bool=False, evidence_ok: bool=False, leakage_ok: bool=False, permanence_ok: bool=False) -> MRVResult:
++        if not isfinite(area_ha) or area_ha<=0: raise ValueError('Valid positive area required')
++        if baseline_soc is not None and (not isfinite(baseline_soc) or baseline_soc<0): raise ValueError('Invalid baseline')
++        if not isfinite(prediction.prediction_tC_ha) or prediction.prediction_tC_ha<0: raise ValueError('Invalid stock prediction')
++        if uncertainty_pct is not None and (not isfinite(uncertainty_pct) or not 0<=uncertainty_pct<=100): raise ValueError('Invalid uncertainty')
+         limitations=[]
+         if not eligibility: limitations.append('Methodology eligibility has not been demonstrated.')
+         if baseline_soc is None or not baseline_ok: limitations.append('Baseline SOC/scenario is not established for crediting.')
+@@ -30,10 +35,10 @@ class MRVEngine:
+         if not leakage_ok: limitations.append('Leakage assessment is incomplete.')
+         if not permanence_ok: limitations.append('Permanence/risk assessment is incomplete.')
+         project=prediction.prediction_tC_ha
+-        change=None if baseline_soc is None else soc_change_tC_ha(project,baseline_soc)
++        change=None if baseline_soc is None or not baseline_ok else soc_change_tC_ha(project,baseline_soc)
+         removal=None if change is None else carbon_to_co2e(change*area_ha)
+         conservative=None
+-        if removal is not None and uncertainty_pct is not None:
+-            conservative=removal*max(0.0,1.0-uncertainty_pct/100.0)
++        # A stock-prediction error percentage does not establish uncertainty of change.
++        if removal is not None: limitations.append('Independent uncertainty of SOC change required; no conservative removal calculated.')
+         status='READY_FOR_INTERNAL_MRV_REVIEW' if not limitations else 'ESTIMATE_ONLY'
+         return MRVResult(farm_id,self.methodology.id,self.methodology.version,area_ha,baseline_soc,project,change,removal,uncertainty_pct,conservative,status,limitations)
+diff --git a/mrv/greenledger_mrv/soc.py b/mrv/greenledger_mrv/soc.py
+index 1de72af..c918ace 100644
+--- a/mrv/greenledger_mrv/soc.py
++++ b/mrv/greenledger_mrv/soc.py
+@@ -1,17 +1,18 @@
+ from __future__ import annotations
++from math import isfinite
+ 
+ def soc_stock_tC_ha(soc_percent: float, bulk_density_g_cm3: float, depth_cm: float, coarse_fragment_pct: float = 0.0) -> float:
+     """SOC stock for the specified soil layer, t C/ha.
+ 
+     Uses: SOC fraction * bulk density (Mg/m3) * depth (m) * 10,000 m2/ha,
+     adjusted by fine-earth fraction. Numerically this is:
+-    SOC_% * BD_g/cm3 * depth_cm * (1-coarse/100) * 0.1.
++    SOC_% * BD_g/cm3 * depth_cm * (1-coarse/100).
+     """
+-    if soc_percent < 0 or bulk_density_g_cm3 <= 0 or depth_cm <= 0:
++    if not all(map(isfinite,(soc_percent,bulk_density_g_cm3,depth_cm,coarse_fragment_pct))) or not 0 <= soc_percent <= 100 or bulk_density_g_cm3 <= 0 or depth_cm <= 0:
+         raise ValueError("SOC %, bulk density and depth must be valid positive values")
+     if not 0 <= coarse_fragment_pct < 100:
+         raise ValueError("coarse_fragment_pct must be in [0,100)")
+-    return soc_percent * bulk_density_g_cm3 * depth_cm * (1 - coarse_fragment_pct / 100.0) * 0.1
++    return soc_percent * bulk_density_g_cm3 * depth_cm * (1 - coarse_fragment_pct / 100.0)
+ 
+ def soc_change_tC_ha(project_soc_tC_ha: float, baseline_soc_tC_ha: float) -> float:
+     return project_soc_tC_ha - baseline_soc_tC_ha
+diff --git a/research/benchmark_concentration.py b/research/benchmark_concentration.py
+new file mode 100644
+index 0000000..765bcf4
+--- /dev/null
++++ b/research/benchmark_concentration.py
+@@ -0,0 +1,83 @@
++"""Exploratory leave-one-site-out NEON concentration benchmark; never a stock model."""
++import argparse, hashlib, json, platform, importlib.metadata as im
++from pathlib import Path
++import numpy as np
++import pandas as pd
++from sklearn.model_selection import LeaveOneGroupOut
++from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
++from train_measured import model
++from feature_schema import SPECTRAL
++
++ROOT = Path(__file__).resolve().parent
++TARGET = 'organic_carbon_pct'
++BANDS = ['blue_mean','green_mean','red_mean','nir_mean']
++
++def run(csv, out):
++    csv, out = Path(csv), Path(out)
++    manifest = json.loads((csv.parent/'fusion_manifest.json').read_text())
++    raw=csv.read_bytes(); sha = hashlib.sha256(raw).hexdigest()
++    # Git may normalize CSV line endings; accept only an exact hash after CRLF restoration.
++    windows_sha=hashlib.sha256(raw.replace(b'\r\n',b'\n').replace(b'\n',b'\r\n')).hexdigest()
++    if manifest['fusion_sha256'] not in (sha,windows_sha) or manifest['target'] != TARGET:
++        raise ValueError('Input does not match concentration fusion manifest')
++    d = pd.read_csv(csv)
++    if (d.profile_id.isna().any() or d.profile_id.duplicated().any() or d.siteID.isna().any()
++        or not d.target_type.eq('SOC_CONCENTRATION_PERCENT_ONLY').all()
++        or not d.source_kind.eq('NEON_MEASURED_CONCENTRATION').all()
++        or not d.support_type.eq('POINT').all() or not d.satellite_source.eq('Copernicus Sentinel-2 L2A').all()
++        or not d.clear_fraction.between(.7,1).all()
++        or not d.coordinate_uncertainty_m.between(0,30).all()
++        or not d[TARGET].between(0,100).all() or not np.isfinite(d[SPECTRAL+[TARGET]]).all().all()):
++        raise ValueError('Invalid measured concentration evidence')
++    delta = (pd.to_datetime(d.sample_date)-pd.to_datetime(d.scene_date)).dt.days
++    if not delta.between(1,60).all() or d.siteID.nunique()<3: raise ValueError('Temporal or site evidence insufficient')
++    configs = {'Mean':SPECTRAL,'Ridge':SPECTRAL,'Random Forest bands':BANDS,'Random Forest':SPECTRAL}
++    skipped = {}
++    for name, mod in [('CatBoost','catboost'),('XGBoost','xgboost'),('LightGBM','lightgbm')]:
++        try: im.version(mod)
++        except im.PackageNotFoundError: skipped[name] = 'Package not installed'; continue
++        configs[name] = SPECTRAL
++        if name=='CatBoost': configs['CatBoost bands'] = BANDS
++    out.mkdir(parents=True,exist_ok=True)
++    rows = []
++    for tr,te in LeaveOneGroupOut().split(d, groups=d.siteID):
++        fit, test = d.iloc[tr], d.iloc[te]
++        for name, cols in configs.items():
++            if name=='Mean': pred = np.full(len(test),fit[TARGET].mean())
++            else:
++                base = name.removesuffix(' bands')
++                pred = np.maximum(0,model(base).fit(fit[cols],fit[TARGET]).predict(test[cols]))
++            rows.extend(dict(profile_id=i,site=s,model=name,actual=a,predicted=p)
++                        for i,s,a,p in zip(test.profile_id,test.siteID,test[TARGET],pred))
++    preds = pd.DataFrame(rows)
++    def metrics(g):
++        return dict(rows=len(g),MAE_percentage_points=mean_absolute_error(g.actual,g.predicted),
++                    RMSE_percentage_points=mean_squared_error(g.actual,g.predicted)**.5,
++                    R2=r2_score(g.actual,g.predicted) if len(g)>1 and g.actual.nunique()>1 else None)
++    overall = pd.DataFrame([dict(model=n,**metrics(g)) for n,g in preds.groupby('model',sort=False)])
++    by_site = pd.DataFrame([dict(model=n,site=s,**metrics(g)) for (n,s),g in preds.groupby(['model','site'])])
++    preds.to_csv(out/'predictions.csv',index=False)
++    overall.to_csv(out/'comparison.csv',index=False)
++    by_site.to_csv(out/'per_site.csv',index=False)
++    meta = dict(status='EXPLORATORY_CONCENTRATION_ONLY',target=TARGET,unit='percent; errors in percentage points',
++                evaluation='Leave-one-NEON-site-out; fixed hyperparameters; no target neighbors',source_sha256=sha,original_manifest_sha256=manifest['fusion_sha256'],line_endings_restored=sha!=manifest['fusion_sha256'],
++                rows=len(d),sites=d.siteID.value_counts().to_dict(),models=configs,skipped=skipped,
++                python=platform.python_version(),packages={p:im.version(p) for p in ['numpy','pandas','scikit-learn','matplotlib']},
++                limitations=['Six sites; small, geographically limited dataset. Not stock, field-level prediction or carbon-change validation.',
++                             'Prior fusion CSV provenance checked; original satellite rasters not independently re-acquired.',
++                             'No temporal feature ablation: each profile has only one matched scene.'],
++                code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
++    import matplotlib; matplotlib.use('Agg')
++    import matplotlib.pyplot as plt
++    fig,ax=plt.subplots(figsize=(7,3.8)); ax.barh(overall.model,overall.RMSE_percentage_points); ax.invert_yaxis()
++    ax.set_xlabel('Held-site RMSE (percentage points)'); ax.set_title('Exploratory NEON SOC concentration'); fig.tight_layout()
++    fig.savefig(out/'comparison.png',dpi=240); plt.close(fig)
++    meta['artifacts']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in out.iterdir() if p.is_file() and p.name!='manifest.json'}
++    (out/'manifest.json').write_text(json.dumps(meta,indent=2),encoding='utf8')
++    print(overall.to_string(index=False)); print('Skipped:',skipped); return overall
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--csv',type=Path,default=ROOT/'copernicus/output_pilot_v2/fusion.csv')
++    p.add_argument('--out',type=Path,default=ROOT/'results/concentration_exploratory')
++    a=p.parse_args(); run(a.csv,a.out)
+diff --git a/research/evaluate_segmentation.py b/research/evaluate_segmentation.py
+new file mode 100644
+index 0000000..6061b61
+--- /dev/null
++++ b/research/evaluate_segmentation.py
+@@ -0,0 +1,87 @@
++"""Evaluate independently labelled vegetation masks against saved NDVI/SAM/SILVIA predictions."""
++import argparse, csv, hashlib, json
++from pathlib import Path
++import numpy as np
++
++METHODS = ('NDVI >= 0.1','SAM RGB union (class-agnostic)','SAM + SILVIA')
++
++def counts(pred, truth, valid):
++    p,t = np.asarray(pred,dtype=bool), np.asarray(truth,dtype=bool)
++    v = np.asarray(valid,dtype=bool)
++    if p.shape!=t.shape or t.shape!=v.shape or not v.any(): raise ValueError('Invalid or empty evaluation grid')
++    return dict(tp=int((p&t&v).sum()),fp=int((p&~t&v).sum()),fn=int((~p&t&v).sum()),tn=int((~p&~t&v).sum()))
++
++def metrics(c):
++    a,b,d = c['tp'],c['fp'],c['fn']
++    def div(x,y): return x/y if y else None
++    return dict(IoU=div(a,a+b+d),Dice=div(2*a,2*a+b+d),Precision=div(a,a+b),Recall=div(a,a+d))
++
++def digest(path):
++    h=hashlib.sha256()
++    with open(path,'rb') as f:
++        for chunk in iter(lambda:f.read(1024*1024),b''): h.update(chunk)
++    return h.hexdigest()
++
++def evaluate(manifest,out):
++    import pandas as pd
++    import rasterio
++    manifest,out=Path(manifest),Path(out)
++    records=pd.read_csv(manifest,dtype=str,keep_default_na=False)
++    required={'scene_id','group_id','prediction_tif','label_tif','label_source','split'}
++    if not required.issubset(records.columns) or records.empty: raise ValueError('Manifest is empty or missing columns')
++    if records.scene_id.duplicated().any() or (records[list(required)].apply(lambda c:c.str.strip()).eq('')).any().any(): raise ValueError('Missing/duplicate scene or evidence')
++    if not records.split.isin(['test','development']).all(): raise ValueError('Use test/development split only')
++    if records.groupby('group_id').split.nunique().gt(1).any(): raise ValueError('Group leakage across splits')
++    data=records[records.split=='test']; rows=[]; evidence=[]; configs=set(); label_hashes=set(); pred_hashes=set()
++    if data.empty: raise ValueError('No held-out test scenes')
++    for r in data.itertuples():
++        if any(x in r.label_source.lower() for x in ('ndvi threshold','sam output','silvia output','synthetic','demo')):
++            raise ValueError('Reference labels must be independent of the methods being tested')
++        pred,lab=manifest.parent/r.prediction_tif,manifest.parent/r.label_tif
++        ph,lh=digest(pred),digest(lab)
++        if ph in pred_hashes or lh in label_hashes: raise ValueError('Duplicate raster evidence')
++        pred_hashes.add(ph); label_hashes.add(lh)
++        with rasterio.open(pred) as p, rasterio.open(lab) as l:
++            if p.count!=4 or l.count!=1 or p.crs is None or p.crs!=l.crs or p.transform!=l.transform or p.shape!=l.shape:
++                raise ValueError('Predictions and independent labels must use exactly the same georeferenced grid')
++            if p.tags().get('segmentation_backend')!='SAM' or p.tags().get('scene_id')!=r.scene_id:
++                raise ValueError('Missing genuine SAM/scene tag; fallback segmentation excluded')
++            tags=p.tags()
++            if tags.get('spectral_input')!='RAW_REFLECTANCE_V2' or not tags.get('sam_checkpoint_sha256') or not tags.get('pipeline_code_sha256'):
++                raise ValueError('Re-run corrected reflectance pipeline to obtain versioned prediction evidence')
++            config=tuple(tags.get(k) for k in ('pipeline_code_sha256','sam_checkpoint_sha256','sam_model_type','fast_mode','voting_is','voting_im','spectral_threshold','spectral_min_coverage'))
++            configs.add(config)
++            if len(configs)>1: raise ValueError('Mixed model or SILVIA configurations in one experiment')
++            if tuple(p.descriptions)!=('NDVI threshold','SAM RGB union','SAM+SILVIA','valid polygon pixels'):
++                raise ValueError('Unexpected prediction band order')
++            arr=p.read(); labels=l.read(1)
++            if not np.isin(arr,[0,1]).all() or not np.isin(labels,[0,1,255]).all() or l.nodata not in (None,255):
++                raise ValueError('Masks must use 0/1; reference 255 is ignore')
++            valid=arr[3].astype(bool)&(labels!=255)&(l.read_masks(1)>0)
++            for name,mask in zip(METHODS,arr[:3]):
++                c=counts(mask,labels==1,valid)
++                rows.append(dict(scene_id=r.scene_id,group_id=r.group_id,method=name,valid_pixels=int(valid.sum()),**c,**metrics(c)))
++            evidence.append(dict(scene_id=r.scene_id,group_id=r.group_id,prediction_sha256=ph,label_sha256=lh,label_source=r.label_source,
++                                 prediction_tags=p.tags(),valid_pixels=int(valid.sum()),positive_reference_pixels=int((valid&(labels==1)).sum())))
++    d=pd.DataFrame(rows); overview=[]; groups=[]
++    for name,g in d.groupby('method',sort=False):
++        c={k:int(g[k].sum()) for k in ('tp','fp','fn','tn')}; overview.append(dict(method=name,**c,**metrics(c)))
++        for gid,h in g.groupby('group_id'):
++            groups.append(dict(method=name,group_id=gid,**metrics({k:int(h[k].sum()) for k in c})))
++    gs=pd.DataFrame(groups); ov=pd.DataFrame(overview)
++    for m in ('IoU','Dice','Precision','Recall'):
++        ov['group_macro_'+m]=ov.method.map(gs.groupby('method')[m].mean())
++    if data.group_id.nunique()<2: status='PILOT_SINGLE_GROUP'
++    else: status='HELD_OUT_LABEL_EVALUATION'
++    out.mkdir(parents=True,exist_ok=True)
++    d.to_csv(out/'per_scene.csv',index=False); gs.to_csv(out/'per_group.csv',index=False); ov.to_csv(out/'comparison.csv',index=False)
++    (out/'manifest.json').write_text(json.dumps(dict(status=status,scene_count=len(data),group_count=data.group_id.nunique(),
++         input_sha256=digest(manifest),code_sha256=digest(__file__),evidence=evidence,
++         notes=['Labels supplied by user; independence not independently verified. No tuning on test labels.',
++                'Unfiltered SAM union is class-agnostic, not a dedicated vegetation classifier.',
++                'Report group-macro and pixel-pooled metrics; pixels are spatially correlated. Undefined metrics remain blank.']),indent=2),encoding='utf8')
++    print(ov.to_string(index=False)); return ov
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__); p.add_argument('manifest'); p.add_argument('--out',required=True)
++    a=p.parse_args(); evaluate(a.manifest,a.out)
+diff --git a/research/export_segmentation.py b/research/export_segmentation.py
+new file mode 100644
+index 0000000..47366f3
+--- /dev/null
++++ b/research/export_segmentation.py
+@@ -0,0 +1,31 @@
++"""Re-run real SAM/SILVIA on an existing registered-farm image without modifying the farm database."""
++import argparse, json, os, re, sys
++from pathlib import Path
++ROOT=Path(__file__).resolve().parents[1]
++
++def run(fid,sid,api,out):
++    import requests
++    from shapely.geometry import shape
++    if not re.fullmatch(r'[A-Za-z0-9_-]+',fid): raise ValueError('Invalid farm ID')
++    def get(path):
++        r=requests.get(api.rstrip('/')+path,timeout=30);r.raise_for_status();return r.json()
++    farm=get('/api/farms/'+fid)
++    obs=[o for o in get('/api/farms/'+fid+'/observations')['observations'] if o.get('scene_id')==sid and o.get('satellite_collection')=='sentinel-2-l2a']
++    if len(obs)!=1: raise ValueError('Scene must be present uniquely in registered farm Sentinel-2 history')
++    o=obs[0]; image=Path(o['image_path'])
++    if not image.is_absolute(): image=ROOT/'module1'/image
++    if not image.is_file(): raise ValueError('Local registered satellite image missing')
++    geom=shape(farm['geometry']); props=farm['properties']
++    if geom.is_empty or not geom.is_valid or props.get('synthetic') or fid.startswith('SYNTH_'): raise ValueError('Invalid or synthetic farm')
++    out=Path(out).resolve(); os.chdir(ROOT/'module1'); sys.path.insert(0,str(ROOT/'module1'))
++    import module1 as mod
++    if mod.mask_generator.generator is None: raise RuntimeError('Real SAM checkpoint required; fallback excluded')
++    f={**props,'geometry_wgs84':geom,'geometry_geojson':farm['geometry']}
++    scene={'id':sid,'properties':{'datetime':o['observation_date'],'eo:cloud_cover':o.get('cloud_cover_pct')}}
++    result=mod.process_observation(f,scene,image,evidence_only=True,evidence_dir=out)
++    print(json.dumps({'scene_id':sid,'group_id':fid,'prediction_tif':result['segmentation_path']},indent=2))
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__); p.add_argument('--farm-id',required=True);p.add_argument('--scene-id',required=True)
++    p.add_argument('--api',default='http://127.0.0.1:8000');p.add_argument('--out',required=True)
++    a=p.parse_args();run(a.farm_id,a.scene_id,a.api,a.out)
+diff --git a/research/feature_schema.py b/research/feature_schema.py
+new file mode 100644
+index 0000000..7ac6bc1
+--- /dev/null
++++ b/research/feature_schema.py
+@@ -0,0 +1,5 @@
++"""Stable feature and target names, without raster or model dependencies."""
++SPECTRAL = ['ndvi_mean','ndvi_std','ndvi_median','vegetation_fraction','blue_mean','green_mean','red_mean','nir_mean','exg_mean','tgi_mean','vari_mean','gli_mean','ngrdi_mean']
++GEO = ['support_area_ha','support_perimeter_km','support_compactness']
++FEATURES = SPECTRAL + GEO
++TARGET = 'soc_tC_ha'
+diff --git a/research/historical_farm_monitor.py b/research/historical_farm_monitor.py
+new file mode 100644
+index 0000000..acba996
+--- /dev/null
++++ b/research/historical_farm_monitor.py
+@@ -0,0 +1,90 @@
++"""Bounded, resumable month-by-month registered-farm Sentinel-2 monitoring; independent of SOC."""
++import argparse, hashlib, json, os, re, sys
++from datetime import date, datetime, timedelta, timezone
++from pathlib import Path
++
++ROOT=Path(__file__).resolve().parents[1]
++DEFAULT=ROOT/'research'/'results'/'farm_history'
++
++def months(start,end):
++    if start.day!=1 or end.day!=1 or not start<end: raise ValueError('Use month-start dates, end exclusive')
++    while start<end:
++        nxt=date(start.year+(start.month==12),start.month%12+1,1)
++        yield start,nxt
++        start=nxt
++
++def aggregate(rows):
++    import statistics
++    result=[]
++    for year in sorted({r['month'][:4] for r in rows}):
++        group=[r for r in rows if r['month'].startswith(year)]
++        ok=[r for r in group if r['status']=='MATCHED']
++        result.append(dict(year=int(year),months_requested=len(group),months_matched=len(ok),
++                           median_monthly_ndvi=statistics.median([r['ndvi_mean'] for r in ok]) if ok else None,
++                           median_monthly_vegetation_fraction=statistics.median([r['vegetation_fraction'] for r in ok]) if ok else None,
++                           complete_calendar_year=len(group)==len(ok)==12))
++    return result
++
++def save(path, data):
++    path.parent.mkdir(parents=True,exist_ok=True)
++    tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(data,indent=2,allow_nan=False),encoding='utf8'); tmp.replace(path)
++
++def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
++def run(fid,start,end,root,confirm,api,attempts):
++    if not re.fullmatch(r'[A-Za-z0-9_-]+',fid): raise ValueError('Invalid farm ID')
++    windows=list(months(start,end))
++    if len(windows)>120 or not 1<=attempts<=5 or start<date(2017,4,1) or end>date.today().replace(day=1):
++        raise ValueError('Use 1–120 completed months since April 2017; 1–5 retries per month')
++    print(f'{fid}: {len(windows)} monthly catalog windows; up to {len(windows)*attempts} Process requests (excluding API retries)')
++    if not confirm: return
++    import requests
++    from shapely.geometry import shape
++    sys.path.insert(0,str(ROOT/'research'/'copernicus'))
++    from copernicus_client import Client,eligible,utc
++    from satellite_features import local
++    res=requests.get(api.rstrip('/')+'/api/farms/'+fid,timeout=30); res.raise_for_status(); farm=res.json()
++    if farm['properties'].get('synthetic') or fid.startswith('SYNTH_'): raise ValueError('Synthetic farm excluded')
++    geom=shape(farm['geometry'])
++    if geom.geom_type not in ('Polygon','MultiPolygon') or geom.is_empty or not geom.is_valid: raise ValueError('Invalid polygon')
++    out=Path(root)/fid
++    max_cloud=float(os.environ.get('S2_MAX_CLOUD_COVER','25'))
++    if not 0<=max_cloud<=100: raise ValueError('Invalid cloud threshold')
++    config=dict(farm_id=fid,geometry_sha256=hashlib.sha256(json.dumps(farm['geometry'],sort_keys=True).encode()).hexdigest(),
++                start=str(start),end_exclusive=str(end),attempts=attempts,max_cloud=max_cloud,clear_fraction_min=.7,
++                feature_version='CDSE_LAND_10M_V1',selection='Newest eligible clear Sentinel-2 observation per calendar month')
++    cp=out/'configuration.json'
++    if cp.exists() and json.loads(cp.read_text())!=config: raise ValueError('Different history configuration; use a different --out')
++    save(cp,config); client=Client(); rows=[]
++    for a,b in windows:
++        key=a.strftime('%Y-%m'); p=out/'evidence'/key/'result.json'; raster=p.parent/'scene.tif'
++        if p.exists():
++            row=json.loads(p.read_text())
++            if row['status']=='MATCHED' and (not raster.exists() or sha(raster)!=row['raster_sha256']):
++                raise ValueError('Cached raster hash mismatch: '+key)
++        else:
++            first=datetime.combine(a,datetime.min.time(),tzinfo=timezone.utc)
++            last=datetime.combine(b,datetime.min.time(),tzinfo=timezone.utc)-timedelta(milliseconds=1)
++            scenes=list(eligible(client.catalog(geom,first,last),max_cloud))
++            row=dict(month=key,status='NO_USABLE_SCENE',eligible_candidates=len(scenes),rejected=[])
++            for scene in scenes[:attempts]:
++                try:
++                    evidence=client.retrieve(geom,scene,raster,max_cloud=max_cloud)
++                    features,clear=local(raster,geom)
++                    row.update(status='MATCHED',scene_id=scene['id'],scene_datetime=scene['properties']['datetime'],
++                               clear_fraction=clear,**features,**evidence); break
++                except ValueError as e:
++                    raster.unlink(missing_ok=True); row['rejected'].append(dict(scene_id=scene['id'],reason=str(e)))
++            save(p,row)
++        rows.append(row)
++        save(out/'history.json',dict(configuration=config,monthly=rows,annual=aggregate(rows),
++              disclaimer='Vegetation monitoring only. Missing months are not imputed; one snapshot/month, not monthly mean. No SOC or sequestration inference.'))
++        print(key,row['status'],flush=True)
++    print('Saved',out/'history.json')
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--farm-id',required=True); p.add_argument('--start',required=True,type=date.fromisoformat)
++    p.add_argument('--end',required=True,type=date.fromisoformat); p.add_argument('--out',type=Path,default=DEFAULT)
++    p.add_argument('--api',default='http://127.0.0.1:8000'); p.add_argument('--attempts',type=int,default=3)
++    p.add_argument('--run',action='store_true'); a=p.parse_args()
++    run(a.farm_id,a.start,a.end,a.out,a.run,a.api,a.attempts)
+diff --git a/research/measured_layers_template.csv b/research/measured_layers_template.csv
+new file mode 100644
+index 0000000..ad3b574
+--- /dev/null
++++ b/research/measured_layers_template.csv
+@@ -0,0 +1 @@
++profile_id,layer_id,latitude,longitude,coordinate_uncertainty_m,sample_date,depth_top_cm,depth_bottom_cm,organic_carbon_pct,bulk_density_g_cm3,coarse_fragment_volume_pct,bulk_density_basis,source_kind,source_reference,depth_reference
+diff --git a/research/prepare_measured_layers.py b/research/prepare_measured_layers.py
+new file mode 100644
+index 0000000..1fe4edb
+--- /dev/null
++++ b/research/prepare_measured_layers.py
+@@ -0,0 +1,65 @@
++"""Convert documented measured fine-earth layers to fixed-depth stock candidates.
++
++Input is a reviewed, normalized table, not raw WoSIS/LUCAS files.
++No imputation, depth extrapolation, guessed dates, or mixing mass/volume fragments.
++"""
++import argparse, hashlib, json, math, re
++from datetime import date
++from pathlib import Path
++import pandas as pd
++
++REQUIRED=['profile_id','layer_id','latitude','longitude','coordinate_uncertainty_m','sample_date',
++          'depth_top_cm','depth_bottom_cm','organic_carbon_pct','bulk_density_g_cm3',
++          'coarse_fragment_volume_pct','bulk_density_basis','source_kind','source_reference','depth_reference']
++
++def profile_stock(g,depth):
++    for c in ['latitude','longitude','coordinate_uncertainty_m','sample_date','source_kind','depth_reference']:
++        if g[c].nunique(dropna=False)!=1: raise ValueError('Inconsistent profile '+c)
++    r=g.iloc[0]
++    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(r.sample_date)): raise ValueError('Exact sample date required')
++    day=date.fromisoformat(str(r.sample_date))
++    if day<date(2017,4,1): raise ValueError('Predates eligible Sentinel-2 period')
++    if not -80<=float(r.latitude)<=84 or not -180<=float(r.longitude)<=180 or not 0<=float(r.coordinate_uncertainty_m)<=30:
++        raise ValueError('Coordinates/uncertainty unsuitable')
++    if r.source_kind not in ('MEASURED_LAB','WOSIS_MEASURED') or r.depth_reference!='MINERAL_SOIL_SURFACE':
++        raise ValueError('Measured mineral-soil layer evidence required')
++    if g.layer_id.isna().any() or g.layer_id.duplicated().any(): raise ValueError('Duplicate/missing layer ID')
++    g=g.copy()
++    nums=['depth_top_cm','depth_bottom_cm','organic_carbon_pct','bulk_density_g_cm3','coarse_fragment_volume_pct']
++    for c in nums: g[c]=pd.to_numeric(g[c],errors='raise')
++    g=g.sort_values('depth_top_cm')
++    selected=g[g.depth_top_cm<depth]
++    cursor=0.; total=0.; sources=[]
++    for l in selected.itertuples():
++        top,bot,oc,bd,cf=[float(getattr(l,k)) for k in nums]
++        if not all(math.isfinite(x) for x in (top,bot,oc,bd,cf)): raise ValueError('Missing numeric layer field')
++        if abs(top-cursor)>1e-6 or not top<bot<=depth: raise ValueError('Layer gap, overlap or layer crosses target depth')
++        if not 0<=oc<=100 or not 0<bd<=3 or not 0<=cf<100 or l.bulk_density_basis!='FINE_EARTH_DRY_MASS_PER_FINE_EARTH_VOLUME':
++            raise ValueError('Unsupported carbon, bulk density or coarse-volume basis')
++        if pd.isna(l.source_reference) or not str(l.source_reference).strip() or re.search('synthetic|simulated|demo',str(l.source_reference),re.I):
++            raise ValueError('Invalid measurement provenance')
++        total+=oc*bd*(bot-top)*(1-cf/100); cursor=bot; sources.append(str(l.source_reference))
++    if abs(cursor-depth)>1e-6: raise ValueError('Incomplete exact depth; no extrapolation')
++    return dict(profile_id=str(r.profile_id),latitude=float(r.latitude),longitude=float(r.longitude),coordinate_uncertainty_m=float(r.coordinate_uncertainty_m),
++                sample_date=str(r.sample_date),depth_top_cm=0,depth_bottom_cm=depth,depth_reference=r.depth_reference,
++                soc_tC_ha=total,target_type='SOC_STOCK_TC_HA' if depth==30 else 'SOC_STOCK_0_20_TC_HA',
++                support_type='POINT',stock_quality='DOCUMENTED_FRAGMENT_VOLUME',source_kind=r.source_kind,
++                source_reference='; '.join(sorted(set(sources))),layer_count=len(selected))
++
++def run(src,out,depth):
++    src,out=Path(src),Path(out); d=pd.read_csv(src,dtype={'profile_id':str,'layer_id':str,'sample_date':str})
++    if not set(REQUIRED).issubset(d): raise ValueError('Missing fields: '+str(sorted(set(REQUIRED)-set(d))))
++    if d.profile_id.isna().any(): raise ValueError('Missing profile IDs')
++    good=[]; rejected=[]
++    for pid,g in d.groupby('profile_id',sort=False):
++        try: good.append(profile_stock(g,depth))
++        except (ValueError,TypeError) as e: rejected.append(dict(profile_id=pid,reason=str(e)))
++    out.mkdir(parents=True,exist_ok=True)
++    pd.DataFrame(good,columns=list(good[0]) if good else ['profile_id','soc_tC_ha','depth_bottom_cm']).to_csv(out/f'candidates_0_{depth}cm.csv',index=False)
++    pd.DataFrame(rejected,columns=['profile_id','reason']).to_csv(out/'rejected.csv',index=False)
++    (out/'manifest.json').write_text(json.dumps(dict(input_sha256=hashlib.sha256(src.read_bytes()).hexdigest(),depth_cm=depth,
++               eligible=len(good),rejected=len(rejected),note='Input provenance supplied, not independently verified; no layer imputation.'),indent=2),encoding='utf8')
++    print('Eligible',len(good),'Rejected',len(rejected),'Depth',depth)
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__);p.add_argument('csv');p.add_argument('--depth',type=int,choices=[20,30],required=True);p.add_argument('--out',required=True);a=p.parse_args();run(a.csv,a.out,a.depth)
+diff --git a/research/requirements-validation.txt b/research/requirements-validation.txt
+new file mode 100644
+index 0000000..133fc34
+--- /dev/null
++++ b/research/requirements-validation.txt
+@@ -0,0 +1,12 @@
++numpy
++pandas
++scikit-learn
++matplotlib
++catboost
++xgboost
++lightgbm
++rasterio
++shapely>=2
++pyproj
++requests
++python-dotenv
+diff --git a/research/results/concentration_exploratory/comparison.csv b/research/results/concentration_exploratory/comparison.csv
+new file mode 100644
+index 0000000..37a4064
+--- /dev/null
++++ b/research/results/concentration_exploratory/comparison.csv
+@@ -0,0 +1,5 @@
++model,rows,MAE_percentage_points,RMSE_percentage_points,R2
++Mean,77,0.6185812161098663,0.7519325715221062,-0.581824484460536
++Ridge,77,0.6802530817090603,0.8143172897060255,-0.8551875030029912
++Random Forest bands,77,0.6303729000556925,0.7416517546192988,-0.5388651177676291
++Random Forest,77,0.6854582251202378,0.8020208395316393,-0.7995826789729226
+diff --git a/research/results/concentration_exploratory/comparison.png b/research/results/concentration_exploratory/comparison.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ba689b4b3661edba99ca87c83e8e304104ab075
+GIT binary patch
+literal 60275
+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
+G%|8IlD>F&}
+
+literal 0
+HcmV?d00001
+
+diff --git a/research/results/concentration_exploratory/manifest.json b/research/results/concentration_exploratory/manifest.json
+new file mode 100644
+index 0000000..fe10587
+--- /dev/null
++++ b/research/results/concentration_exploratory/manifest.json
+@@ -0,0 +1,95 @@
++{
++  "status": "EXPLORATORY_CONCENTRATION_ONLY",
++  "target": "organic_carbon_pct",
++  "unit": "percent; errors in percentage points",
++  "evaluation": "Leave-one-NEON-site-out; fixed hyperparameters; no target neighbors",
++  "source_sha256": "340d65b56c2d18fdb7f5cbde6ab4f7139c26e3e017fe395194f77135d8975050",
++  "original_manifest_sha256": "2a0d3bcfab91d5264136f363d531a53c656a4dacf572dc4559e87d9c213e4fad",
++  "line_endings_restored": true,
++  "rows": 77,
++  "sites": {
++    "STER": 25,
++    "LAJA": 21,
++    "DSNY": 15,
++    "KONA": 14,
++    "BLAN": 1,
++    "JERC": 1
++  },
++  "models": {
++    "Mean": [
++      "ndvi_mean",
++      "ndvi_std",
++      "ndvi_median",
++      "vegetation_fraction",
++      "blue_mean",
++      "green_mean",
++      "red_mean",
++      "nir_mean",
++      "exg_mean",
++      "tgi_mean",
++      "vari_mean",
++      "gli_mean",
++      "ngrdi_mean"
++    ],
++    "Ridge": [
++      "ndvi_mean",
++      "ndvi_std",
++      "ndvi_median",
++      "vegetation_fraction",
++      "blue_mean",
++      "green_mean",
++      "red_mean",
++      "nir_mean",
++      "exg_mean",
++      "tgi_mean",
++      "vari_mean",
++      "gli_mean",
++      "ngrdi_mean"
++    ],
++    "Random Forest bands": [
++      "blue_mean",
++      "green_mean",
++      "red_mean",
++      "nir_mean"
++    ],
++    "Random Forest": [
++      "ndvi_mean",
++      "ndvi_std",
++      "ndvi_median",
++      "vegetation_fraction",
++      "blue_mean",
++      "green_mean",
++      "red_mean",
++      "nir_mean",
++      "exg_mean",
++      "tgi_mean",
++      "vari_mean",
++      "gli_mean",
++      "ngrdi_mean"
++    ]
++  },
++  "skipped": {
++    "CatBoost": "Package not installed",
++    "XGBoost": "Package not installed",
++    "LightGBM": "Package not installed"
++  },
++  "python": "3.12.16",
++  "packages": {
++    "numpy": "2.3.5",
++    "pandas": "2.2.3",
++    "scikit-learn": "1.8.0",
++    "matplotlib": "3.10.8"
++  },
++  "limitations": [
++    "Six sites; small, geographically limited dataset. Not stock, field-level prediction or carbon-change validation.",
++    "Prior fusion CSV provenance checked; original satellite rasters not independently re-acquired.",
++    "No temporal feature ablation: each profile has only one matched scene."
++  ],
++  "code_sha256": "1c172a4d46cc7fe57fc7b8a11205668dd9104d0eda26b654cfea434d8ba01cb0",
++  "artifacts": {
++    "per_site.csv": "98f28f7ddb053fc43a77ebd57a515de6e18bae356f33f210f711e8b486a090c2",
++    "comparison.csv": "84b92132f1c115e765f9541c3a9d1abb83864181f0077b34570b683cdd32a647",
++    "comparison.png": "3b8d8a8030d17b958626770e9e4e7aec4b95a86d6a4e969a0fc3ad935f7c0a41",
++    "predictions.csv": "9adb676fdd651a9089338c812a195e29fbfcd029a6b394afa1ac73634027a00f"
++  }
++}
+\ No newline at end of file
+diff --git a/research/results/concentration_exploratory/per_site.csv b/research/results/concentration_exploratory/per_site.csv
+new file mode 100644
+index 0000000..13b77b3
+--- /dev/null
++++ b/research/results/concentration_exploratory/per_site.csv
+@@ -0,0 +1,25 @@
++model,site,rows,MAE_percentage_points,RMSE_percentage_points,R2
++Mean,BLAN,1,0.17210526315789498,0.17210526315789498,
++Mean,DSNY,15,0.3292150537634409,0.3916066123212627,-0.04467027251588096
++Mean,JERC,1,0.3646052631578949,0.3646052631578949,
++Mean,KONA,14,0.29999999999999993,0.38248405707671446,-0.09684165587564908
++Mean,LAJA,21,0.8772321428571429,1.0164735832213765,-2.918421883989315
++Mean,STER,25,0.7813576923076923,0.8325238755305473,-7.393415282672411
++Random Forest,BLAN,1,0.4119873544973549,0.4119873544973549,
++Random Forest,DSNY,15,0.6075648117931445,0.6898647217246643,-2.241955706791966
++Random Forest,JERC,1,0.8654415441965435,0.8654415441965435,
++Random Forest,KONA,14,0.5404206255516969,0.6506866836980816,-2.174395969207919
++Random Forest,LAJA,21,0.8177357651960029,0.9612241716733791,-2.5040344494830817
++Random Forest,STER,25,0.7060416972730971,0.8035263506380421,-6.8188982894056815
++Random Forest bands,BLAN,1,0.33663227873977863,0.33663227873977863,
++Random Forest bands,DSNY,15,0.5432607538880876,0.6207428075675657,-1.6248385526329225
++Random Forest bands,JERC,1,1.1134255773855777,1.1134255773855777,
++Random Forest bands,KONA,14,0.5512452640943712,0.6747765418736684,-2.413793235664653
++Random Forest bands,LAJA,21,0.7387737716163907,0.8822952767981084,-1.9522077033705494
++Random Forest bands,STER,25,0.6283224495430495,0.707075959856793,-5.054488523169462
++Ridge,BLAN,1,0.4083233513662152,0.4083233513662152,
++Ridge,DSNY,15,0.36192304374415746,0.4176179606921364,-0.18805771931383486
++Ridge,JERC,1,1.3035373894468127,1.3035373894468127,
++Ridge,KONA,14,0.48588414739135727,0.6219803712810735,-1.90048497141583
++Ridge,LAJA,21,1.139344446544511,1.1997755272106048,-4.459074215956179
++Ridge,STER,25,0.5804067781483403,0.6613000238214378,-4.2959319191669145
+diff --git a/research/results/concentration_exploratory/predictions.csv b/research/results/concentration_exploratory/predictions.csv
+new file mode 100644
+index 0000000..97228cf
+--- /dev/null
++++ b/research/results/concentration_exploratory/predictions.csv
+@@ -0,0 +1,309 @@
++profile_id,site,model,actual,predicted
++BLAN_006-M-33-26.5-20200715,BLAN,Mean,1.18,1.352105263157895
++BLAN_006-M-33-26.5-20200715,BLAN,Ridge,1.18,1.5883233513662152
++BLAN_006-M-33-26.5-20200715,BLAN,Random Forest bands,1.18,1.5166322787397786
++BLAN_006-M-33-26.5-20200715,BLAN,Random Forest,1.18,1.5919873544973548
++DSNY_009-M-38-9.5-20180823,DSNY,Mean,1.73,1.3656451612903229
++DSNY_009-M-23-20230913,DSNY,Mean,2.26,1.3656451612903229
++DSNY_009-M-39-20230913,DSNY,Mean,1.5,1.3656451612903229
++DSNY_009-M-41-20230913,DSNY,Mean,1.71,1.3656451612903229
++DSNY_041-M-18.5-0-20180820,DSNY,Mean,1.09,1.3656451612903229
++DSNY_041-M-25-9.5-20180820,DSNY,Mean,1.49,1.3656451612903229
++DSNY_041-M-23-20230912,DSNY,Mean,1.04,1.3656451612903229
++DSNY_041-M-39-20230912,DSNY,Mean,1.19,1.3656451612903229
++DSNY_041-M-41-20230912,DSNY,Mean,1.09,1.3656451612903229
++DSNY_042-M-31.5-3.5-20180820,DSNY,Mean,0.92,1.3656451612903229
++DSNY_042-M-18-3-20180822,DSNY,Mean,1.36,1.3656451612903229
++DSNY_043-M-35.5-15-20180823,DSNY,Mean,0.98,1.3656451612903229
++DSNY_043-M-39-20230912,DSNY,Mean,1.24,1.3656451612903229
++DSNY_044-M-23-20230912,DSNY,Mean,0.85,1.3656451612903229
++DSNY_044-M-39-20230912,DSNY,Mean,0.82,1.3656451612903229
++DSNY_009-M-38-9.5-20180823,DSNY,Ridge,1.73,1.7000243520628822
++DSNY_009-M-23-20230913,DSNY,Ridge,2.26,1.8212284345755918
++DSNY_009-M-39-20230913,DSNY,Ridge,1.5,1.8212284345755918
++DSNY_009-M-41-20230913,DSNY,Ridge,1.71,1.8212284345755918
++DSNY_041-M-18.5-0-20180820,DSNY,Ridge,1.09,1.4742492657787554
++DSNY_041-M-25-9.5-20180820,DSNY,Ridge,1.49,1.4742492657787554
++DSNY_041-M-23-20230912,DSNY,Ridge,1.04,1.4753440407789624
++DSNY_041-M-39-20230912,DSNY,Ridge,1.19,1.4753440407789624
++DSNY_041-M-41-20230912,DSNY,Ridge,1.09,1.4753440407789624
++DSNY_042-M-31.5-3.5-20180820,DSNY,Ridge,0.92,1.563252503783614
++DSNY_042-M-18-3-20180822,DSNY,Ridge,1.36,1.563252503783614
++DSNY_043-M-35.5-15-20180823,DSNY,Ridge,0.98,1.482999776548958
++DSNY_043-M-39-20230912,DSNY,Ridge,1.24,1.540153002246252
++DSNY_044-M-23-20230912,DSNY,Ridge,0.85,1.5209758324751639
++DSNY_044-M-39-20230912,DSNY,Ridge,0.82,1.5209758324751639
++DSNY_009-M-38-9.5-20180823,DSNY,Random Forest bands,1.73,1.7939640873015874
++DSNY_009-M-23-20230913,DSNY,Random Forest bands,2.26,1.7264159126984127
++DSNY_009-M-39-20230913,DSNY,Random Forest bands,1.5,1.7264159126984127
++DSNY_009-M-41-20230913,DSNY,Random Forest bands,1.71,1.7264159126984127
++DSNY_041-M-18.5-0-20180820,DSNY,Random Forest bands,1.09,1.661813848003848
++DSNY_041-M-25-9.5-20180820,DSNY,Random Forest bands,1.49,1.661813848003848
++DSNY_041-M-23-20230912,DSNY,Random Forest bands,1.04,1.8178564586339592
++DSNY_041-M-39-20230912,DSNY,Random Forest bands,1.19,1.8178564586339592
++DSNY_041-M-41-20230912,DSNY,Random Forest bands,1.09,1.8178564586339592
++DSNY_042-M-31.5-3.5-20180820,DSNY,Random Forest bands,0.92,1.741334950697451
++DSNY_042-M-18-3-20180822,DSNY,Random Forest bands,1.36,1.741334950697451
++DSNY_043-M-35.5-15-20180823,DSNY,Random Forest bands,0.98,1.6559882924482927
++DSNY_043-M-39-20230912,DSNY,Random Forest bands,1.24,1.8269631253006258
++DSNY_044-M-23-20230912,DSNY,Random Forest bands,0.85,1.8178564586339592
++DSNY_044-M-39-20230912,DSNY,Random Forest bands,0.82,1.8178564586339592
++DSNY_009-M-38-9.5-20180823,DSNY,Random Forest,1.73,1.8699666299441284
++DSNY_009-M-23-20230913,DSNY,Random Forest,2.26,1.6552092225367225
++DSNY_009-M-39-20230913,DSNY,Random Forest,1.5,1.6552092225367225
++DSNY_009-M-41-20230913,DSNY,Random Forest,1.71,1.6552092225367225
++DSNY_041-M-18.5-0-20180820,DSNY,Random Forest,1.09,1.9041864935064932
++DSNY_041-M-25-9.5-20180820,DSNY,Random Forest,1.49,1.9041864935064932
++DSNY_041-M-23-20230912,DSNY,Random Forest,1.04,2.020275660173159
++DSNY_041-M-39-20230912,DSNY,Random Forest,1.19,2.020275660173159
++DSNY_041-M-41-20230912,DSNY,Random Forest,1.09,2.020275660173159
++DSNY_042-M-31.5-3.5-20180820,DSNY,Random Forest,0.92,1.528419963277463
++DSNY_042-M-18-3-20180822,DSNY,Random Forest,1.36,1.528419963277463
++DSNY_043-M-35.5-15-20180823,DSNY,Random Forest,0.98,1.6576897384097378
++DSNY_043-M-39-20230912,DSNY,Random Forest,1.24,2.023990660173159
++DSNY_044-M-23-20230912,DSNY,Random Forest,0.85,1.8104972384097373
++DSNY_044-M-39-20230912,DSNY,Random Forest,0.82,1.8104972384097373
++JERC_004-M-8-8.5-20190730,JERC,Mean,0.99,1.3546052631578949
++JERC_004-M-8-8.5-20190730,JERC,Ridge,0.99,2.2935373894468127
++JERC_004-M-8-8.5-20190730,JERC,Random Forest bands,0.99,2.1034255773855777
++JERC_004-M-8-8.5-20190730,JERC,Random Forest,0.99,1.8554415441965435
++KONA_001-M-23-31-20190619,KONA,Mean,0.92,1.3292063492063495
++KONA_001-M-35.5-7-20190619,KONA,Mean,1.24,1.3292063492063495
++KONA_003-M-4-27-20190617,KONA,Mean,1.4,1.3292063492063495
++KONA_003-M-4.5-13-20190617,KONA,Mean,1.83,1.3292063492063495
++KONA_004-M-3-20-20190619,KONA,Mean,0.94,1.3292063492063495
++KONA_004-M-36.5-2.5-20190619,KONA,Mean,1.32,1.3292063492063495
++KONA_005-M-1-39-20190617,KONA,Mean,1.4,1.3292063492063495
++KONA_005-M-34-28-20190617,KONA,Mean,1.32,1.3292063492063495
++KONA_054-M-26.5-33-20190618,KONA,Mean,1.65,1.3292063492063495
++KONA_054-M-33.5-7-20190618,KONA,Mean,1.15,1.3292063492063495
++KONA_057-M-3.5-34-20190618,KONA,Mean,1.11,1.3292063492063495
++KONA_059-M-30-34-20190618,KONA,Mean,1.89,1.3292063492063495
++KONA_059-M-36-8.5-20190618,KONA,Mean,1.91,1.3292063492063495
++KONA_059-M-7.5-5.5-20190618,KONA,Mean,2.12,1.3292063492063495
++KONA_001-M-23-31-20190619,KONA,Ridge,0.92,1.5179641956483196
++KONA_001-M-35.5-7-20190619,KONA,Ridge,1.24,1.5179641956483196
++KONA_003-M-4-27-20190617,KONA,Ridge,1.4,1.177591783241646
++KONA_003-M-4.5-13-20190617,KONA,Ridge,1.83,1.177591783241646
++KONA_004-M-3-20-20190619,KONA,Ridge,0.94,0.9497181204306931
++KONA_004-M-36.5-2.5-20190619,KONA,Ridge,1.32,0.9497181204306931
++KONA_005-M-1-39-20190617,KONA,Ridge,1.4,1.5033003420599924
++KONA_005-M-34-28-20190617,KONA,Ridge,1.32,1.5033003420599924
++KONA_054-M-26.5-33-20190618,KONA,Ridge,1.65,0.9397307176560633
++KONA_054-M-33.5-7-20190618,KONA,Ridge,1.15,0.9397307176560633
++KONA_057-M-3.5-34-20190618,KONA,Ridge,1.11,1.2297362230586575
++KONA_059-M-30-34-20190618,KONA,Ridge,1.89,0.8584140777336204
++KONA_059-M-36-8.5-20190618,KONA,Ridge,1.91,0.8584140777336204
++KONA_059-M-7.5-5.5-20190618,KONA,Ridge,2.12,0.8584140777336204
++KONA_001-M-23-31-20190619,KONA,Random Forest bands,0.92,1.1319699147149145
++KONA_001-M-35.5-7-20190619,KONA,Random Forest bands,1.24,1.1319699147149145
++KONA_003-M-4-27-20190617,KONA,Random Forest bands,1.4,1.0468600101750103
++KONA_003-M-4.5-13-20190617,KONA,Random Forest bands,1.83,1.0468600101750103
++KONA_004-M-3-20-20190619,KONA,Random Forest bands,0.94,0.7996545351870349
++KONA_004-M-36.5-2.5-20190619,KONA,Random Forest bands,1.32,0.7996545351870349
++KONA_005-M-1-39-20190617,KONA,Random Forest bands,1.4,1.0231287662337665
++KONA_005-M-34-28-20190617,KONA,Random Forest bands,1.32,1.0231287662337665
++KONA_054-M-26.5-33-20190618,KONA,Random Forest bands,1.65,0.9201548436748435
++KONA_054-M-33.5-7-20190618,KONA,Random Forest bands,1.15,0.9201548436748435
++KONA_057-M-3.5-34-20190618,KONA,Random Forest bands,1.11,0.7348791046916048
++KONA_059-M-30-34-20190618,KONA,Random Forest bands,1.89,0.7760302958152956
++KONA_059-M-36-8.5-20190618,KONA,Random Forest bands,1.91,0.7760302958152956
++KONA_059-M-7.5-5.5-20190618,KONA,Random Forest bands,2.12,0.7760302958152956
++KONA_001-M-23-31-20190619,KONA,Random Forest,0.92,0.8559414066489067
++KONA_001-M-35.5-7-20190619,KONA,Random Forest,1.24,0.8559414066489067
++KONA_003-M-4-27-20190617,KONA,Random Forest,1.4,0.8527494489769492
++KONA_003-M-4.5-13-20190617,KONA,Random Forest,1.83,0.8527494489769492
++KONA_004-M-3-20-20190619,KONA,Random Forest,0.94,0.7866281226181225
++KONA_004-M-36.5-2.5-20190619,KONA,Random Forest,1.32,0.7866281226181225
++KONA_005-M-1-39-20190617,KONA,Random Forest,1.4,1.0296982539682542
++KONA_005-M-34-28-20190617,KONA,Random Forest,1.32,1.0296982539682542
++KONA_054-M-26.5-33-20190618,KONA,Random Forest,1.65,0.976246818829319
++KONA_054-M-33.5-7-20190618,KONA,Random Forest,1.15,0.976246818829319
++KONA_057-M-3.5-34-20190618,KONA,Random Forest,1.11,0.9245201043401045
++KONA_059-M-30-34-20190618,KONA,Random Forest,1.89,0.9023543452843451
++KONA_059-M-36-8.5-20190618,KONA,Random Forest,1.91,0.9023543452843451
++KONA_059-M-7.5-5.5-20190618,KONA,Random Forest,2.12,0.9023543452843451
++LAJA_002-M-17-2-20201021,LAJA,Mean,2.29,1.110625
++LAJA_002-M-35.5-1-20201021,LAJA,Mean,2.01,1.110625
++LAJA_003-M-2.5-11.5-20201019,LAJA,Mean,1.68,1.110625
++LAJA_003-M-27.5-36.5-20201019,LAJA,Mean,1.34,1.110625
++LAJA_003-M-6.5-24-20201019,LAJA,Mean,1.32,1.110625
++LAJA_004-M-21.5-33-20201015,LAJA,Mean,1.92,1.110625
++LAJA_004-M-30-1.5-20201015,LAJA,Mean,2.48,1.110625
++LAJA_005-M-16.5-36-20201015,LAJA,Mean,1.26,1.110625
++LAJA_005-M-17-2-20201015,LAJA,Mean,1.16,1.110625
++LAJA_005-M-39-38.5-20201015,LAJA,Mean,1.52,1.110625
++LAJA_042-M-15.5-39.5-20201014,LAJA,Mean,2.08,1.110625
++LAJA_042-M-37.5-31-20201014,LAJA,Mean,2.11,1.110625
++LAJA_044-M-10-8.5-20201014,LAJA,Mean,2.19,1.110625
++LAJA_044-M-27.5-6-20201014,LAJA,Mean,2.16,1.110625
++LAJA_044-M-38-34-20201014,LAJA,Mean,1.45,1.110625
++LAJA_046-M-28.5-37.5-20201014,LAJA,Mean,2.2,1.110625
++LAJA_046-M-5-0.5-20201014,LAJA,Mean,2.8,1.110625
++LAJA_046-M-5.5-31.5-20201014,LAJA,Mean,2.85,1.110625
++LAJA_051-M-2.5-1.5-20201014,LAJA,Mean,2.59,1.110625
++LAJA_051-M-35-15-20201014,LAJA,Mean,1.645,1.110625
++LAJA_051-M-39-32.5-20201014,LAJA,Mean,2.69,1.110625
++LAJA_002-M-17-2-20201021,LAJA,Ridge,2.29,1.0979271631890557
++LAJA_002-M-35.5-1-20201021,LAJA,Ridge,2.01,1.0979271631890557
++LAJA_003-M-2.5-11.5-20201019,LAJA,Ridge,1.68,0.421431702878187
++LAJA_003-M-27.5-36.5-20201019,LAJA,Ridge,1.34,0.421431702878187
++LAJA_003-M-6.5-24-20201019,LAJA,Ridge,1.32,0.421431702878187
++LAJA_004-M-21.5-33-20201015,LAJA,Ridge,1.92,0.9906614745703852
++LAJA_004-M-30-1.5-20201015,LAJA,Ridge,2.48,0.9906614745703852
++LAJA_005-M-16.5-36-20201015,LAJA,Ridge,1.26,0.5106656487776792
++LAJA_005-M-17-2-20201015,LAJA,Ridge,1.16,0.5106656487776792
++LAJA_005-M-39-38.5-20201015,LAJA,Ridge,1.52,0.5106656487776792
++LAJA_042-M-15.5-39.5-20201014,LAJA,Ridge,2.08,1.1047356525222205
++LAJA_042-M-37.5-31-20201014,LAJA,Ridge,2.11,1.1047356525222205
++LAJA_044-M-10-8.5-20201014,LAJA,Ridge,2.19,0.8988469232855586
++LAJA_044-M-27.5-6-20201014,LAJA,Ridge,2.16,0.8988469232855586
++LAJA_044-M-38-34-20201014,LAJA,Ridge,1.45,0.8988469232855586
++LAJA_046-M-28.5-37.5-20201014,LAJA,Ridge,2.2,0.9635306636360441
++LAJA_046-M-5-0.5-20201014,LAJA,Ridge,2.8,0.9635306636360441
++LAJA_046-M-5.5-31.5-20201014,LAJA,Ridge,2.85,0.9635306636360441
++LAJA_051-M-2.5-1.5-20201014,LAJA,Ridge,2.59,1.0162310754231774
++LAJA_051-M-35-15-20201014,LAJA,Ridge,1.645,1.0162310754231774
++LAJA_051-M-39-32.5-20201014,LAJA,Ridge,2.69,1.0162310754231771
++LAJA_002-M-17-2-20201021,LAJA,Random Forest bands,2.29,1.0981816257816255
++LAJA_002-M-35.5-1-20201021,LAJA,Random Forest bands,2.01,1.0981816257816255
++LAJA_003-M-2.5-11.5-20201019,LAJA,Random Forest bands,1.68,1.1873516257816255
++LAJA_003-M-27.5-36.5-20201019,LAJA,Random Forest bands,1.34,1.1873516257816255
++LAJA_003-M-6.5-24-20201019,LAJA,Random Forest bands,1.32,1.1873516257816255
++LAJA_004-M-21.5-33-20201015,LAJA,Random Forest bands,1.92,1.0792907635882634
++LAJA_004-M-30-1.5-20201015,LAJA,Random Forest bands,2.48,1.0792907635882634
++LAJA_005-M-16.5-36-20201015,LAJA,Random Forest bands,1.26,1.328481889129389
++LAJA_005-M-17-2-20201015,LAJA,Random Forest bands,1.16,1.328481889129389
++LAJA_005-M-39-38.5-20201015,LAJA,Random Forest bands,1.52,1.328481889129389
++LAJA_042-M-15.5-39.5-20201014,LAJA,Random Forest bands,2.08,1.350261703944204
++LAJA_042-M-37.5-31-20201014,LAJA,Random Forest bands,2.11,1.350261703944204
++LAJA_044-M-10-8.5-20201014,LAJA,Random Forest bands,2.19,1.3456485293410294
++LAJA_044-M-27.5-6-20201014,LAJA,Random Forest bands,2.16,1.3456485293410294
++LAJA_044-M-38-34-20201014,LAJA,Random Forest bands,1.45,1.3456485293410294
++LAJA_046-M-28.5-37.5-20201014,LAJA,Random Forest bands,2.2,1.3426061483886484
++LAJA_046-M-5-0.5-20201014,LAJA,Random Forest bands,2.8,1.3426061483886484
++LAJA_046-M-5.5-31.5-20201014,LAJA,Random Forest bands,2.85,1.3426061483886484
++LAJA_051-M-2.5-1.5-20201014,LAJA,Random Forest bands,2.59,1.3456485293410294
++LAJA_051-M-35-15-20201014,LAJA,Random Forest bands,1.645,1.3456485293410294
++LAJA_051-M-39-32.5-20201014,LAJA,Random Forest bands,2.69,1.3456485293410294
++LAJA_002-M-17-2-20201021,LAJA,Random Forest,2.29,1.1327750276575277
++LAJA_002-M-35.5-1-20201021,LAJA,Random Forest,2.01,1.1327750276575277
++LAJA_003-M-2.5-11.5-20201019,LAJA,Random Forest,1.68,1.1315181986531988
++LAJA_003-M-27.5-36.5-20201019,LAJA,Random Forest,1.34,1.1315181986531988
++LAJA_003-M-6.5-24-20201019,LAJA,Random Forest,1.32,1.1315181986531988
++LAJA_004-M-21.5-33-20201015,LAJA,Random Forest,1.92,1.0338750041625044
++LAJA_004-M-30-1.5-20201015,LAJA,Random Forest,2.48,1.0338750041625044
++LAJA_005-M-16.5-36-20201015,LAJA,Random Forest,1.26,1.209337022607023
++LAJA_005-M-17-2-20201015,LAJA,Random Forest,1.16,1.209337022607023
++LAJA_005-M-39-38.5-20201015,LAJA,Random Forest,1.52,1.209337022607023
++LAJA_042-M-15.5-39.5-20201014,LAJA,Random Forest,2.08,1.2076132130832133
++LAJA_042-M-37.5-31-20201014,LAJA,Random Forest,2.11,1.2076132130832133
++LAJA_044-M-10-8.5-20201014,LAJA,Random Forest,2.19,1.2065821019721021
++LAJA_044-M-27.5-6-20201014,LAJA,Random Forest,2.16,1.2065821019721021
++LAJA_044-M-38-34-20201014,LAJA,Random Forest,1.45,1.2065821019721021
++LAJA_046-M-28.5-37.5-20201014,LAJA,Random Forest,2.2,1.2161755940355943
++LAJA_046-M-5-0.5-20201014,LAJA,Random Forest,2.8,1.2161755940355943
++LAJA_046-M-5.5-31.5-20201014,LAJA,Random Forest,2.85,1.2161755940355943
++LAJA_051-M-2.5-1.5-20201014,LAJA,Random Forest,2.59,1.2106192448292452
++LAJA_051-M-35-15-20201014,LAJA,Random Forest,1.645,1.2106192448292452
++LAJA_051-M-39-32.5-20201014,LAJA,Random Forest,2.69,1.2106192448292452
++STER_006-M-19.5-7.5-20170606,STER,Mean,0.64,1.6035576923076922
++STER_010-M-11-34.5-20170606,STER,Mean,0.9,1.6035576923076922
++STER_010-M-39-20220606,STER,Mean,1.22,1.6035576923076922
++STER_011-M-30.5-18.5-20170606,STER,Mean,0.86,1.6035576923076922
++STER_011-M-41-20220606,STER,Mean,1.15,1.6035576923076922
++STER_012-M-39.5-4.5-20170606,STER,Mean,0.88,1.6035576923076922
++STER_016-M-41-20220606,STER,Mean,0.86,1.6035576923076922
++STER_026-M-21-36.5-20170605,STER,Mean,0.78,1.6035576923076922
++STER_026-M-5-31-20170605,STER,Mean,0.62,1.6035576923076922
++STER_026-M-21-20220606,STER,Mean,1.15,1.6035576923076922
++STER_026-M-41-20220606,STER,Mean,0.86,1.6035576923076922
++STER_027-M-39-20220606,STER,Mean,0.88,1.6035576923076922
++STER_028-M-38-0.5-20170605,STER,Mean,0.42,1.6035576923076922
++STER_028-M-4-36.5-20170605,STER,Mean,0.58,1.6035576923076922
++STER_028-M-4.5-9.5-20170605,STER,Mean,1.06,1.6035576923076922
++STER_028-M-21-20220606,STER,Mean,1.05,1.6035576923076922
++STER_028-M-41-20220606,STER,Mean,0.62,1.6035576923076922
++STER_029-M-0-5.5-20170605,STER,Mean,0.43,1.6035576923076922
++STER_029-M-21.5-0.5-20170605,STER,Mean,0.55,1.6035576923076922
++STER_029-M-31.5-24.5-20170605,STER,Mean,0.43,1.6035576923076922
++STER_029-M-23-20220607,STER,Mean,1.43,1.6035576923076922
++STER_031-M-38-0.5-20170605,STER,Mean,0.79,1.6035576923076922
++STER_031-M-4-36.5-20170605,STER,Mean,0.34,1.6035576923076922
++STER_031-M-4.5-9.5-20170605,STER,Mean,0.745,1.6035576923076922
++STER_031-M-41-20220607,STER,Mean,1.31,1.6035576923076922
++STER_006-M-19.5-7.5-20170606,STER,Ridge,0.64,1.338659235183902
++STER_010-M-11-34.5-20170606,STER,Ridge,0.9,1.3539092250233593
++STER_010-M-39-20220606,STER,Ridge,1.22,1.4257373438865177
++STER_011-M-30.5-18.5-20170606,STER,Ridge,0.86,1.3500712510145132
++STER_011-M-41-20220606,STER,Ridge,1.15,1.4099917380370346
++STER_012-M-39.5-4.5-20170606,STER,Ridge,0.88,1.3688261879215975
++STER_016-M-41-20220606,STER,Ridge,0.86,1.4065735819420735
++STER_026-M-21-36.5-20170605,STER,Ridge,0.78,1.3330202827088307
++STER_026-M-5-31-20170605,STER,Ridge,0.62,1.3330202827088307
++STER_026-M-21-20220606,STER,Ridge,1.15,1.337430957184591
++STER_026-M-41-20220606,STER,Ridge,0.86,1.337430957184591
++STER_027-M-39-20220606,STER,Ridge,0.88,1.4629514517202689
++STER_028-M-38-0.5-20170605,STER,Ridge,0.42,1.369985696393166
++STER_028-M-4-36.5-20170605,STER,Ridge,0.58,1.369985696393166
++STER_028-M-4.5-9.5-20170605,STER,Ridge,1.06,1.369985696393166
++STER_028-M-21-20220606,STER,Ridge,1.05,1.2690183267334625
++STER_028-M-41-20220606,STER,Ridge,0.62,1.2690183267334625
++STER_029-M-0-5.5-20170605,STER,Ridge,0.43,1.5498097820006036
++STER_029-M-21.5-0.5-20170605,STER,Ridge,0.55,1.5498097820006036
++STER_029-M-31.5-24.5-20170605,STER,Ridge,0.43,1.5498097820006036
++STER_029-M-23-20220607,STER,Ridge,1.43,1.3721508707347416
++STER_031-M-38-0.5-20170605,STER,Ridge,0.79,1.482110974351942
++STER_031-M-4-36.5-20170605,STER,Ridge,0.34,1.482110974351942
++STER_031-M-4.5-9.5-20170605,STER,Ridge,0.745,1.482110974351942
++STER_031-M-41-20220607,STER,Ridge,1.31,1.375941818223079
++STER_006-M-19.5-7.5-20170606,STER,Random Forest bands,0.64,1.8154370634920638
++STER_010-M-11-34.5-20170606,STER,Random Forest bands,0.9,1.388466613756614
++STER_010-M-39-20220606,STER,Random Forest bands,1.22,1.4009947883597877
++STER_011-M-30.5-18.5-20170606,STER,Random Forest bands,0.86,1.5616313227513228
++STER_011-M-41-20220606,STER,Random Forest bands,1.15,1.404717751322751
++STER_012-M-39.5-4.5-20170606,STER,Random Forest bands,0.88,1.3841832804232805
++STER_016-M-41-20220606,STER,Random Forest bands,0.86,1.404717751322751
++STER_026-M-21-36.5-20170605,STER,Random Forest bands,0.78,1.8154370634920638
++STER_026-M-5-31-20170605,STER,Random Forest bands,0.62,1.8154370634920638
++STER_026-M-21-20220606,STER,Random Forest bands,1.15,1.5624565079365083
++STER_026-M-41-20220606,STER,Random Forest bands,0.86,1.5624565079365083
++STER_027-M-39-20220606,STER,Random Forest bands,0.88,1.4208508201058194
++STER_028-M-38-0.5-20170605,STER,Random Forest bands,0.42,1.2432520899470902
++STER_028-M-4-36.5-20170605,STER,Random Forest bands,0.58,1.2432520899470902
++STER_028-M-4.5-9.5-20170605,STER,Random Forest bands,1.06,1.2432520899470902
++STER_028-M-21-20220606,STER,Random Forest bands,1.05,1.450622034632034
++STER_028-M-41-20220606,STER,Random Forest bands,0.62,1.450622034632034
++STER_029-M-0-5.5-20170605,STER,Random Forest bands,0.43,1.3892933862433863
++STER_029-M-21.5-0.5-20170605,STER,Random Forest bands,0.55,1.3892933862433863
++STER_029-M-31.5-24.5-20170605,STER,Random Forest bands,0.43,1.3892933862433863
++STER_029-M-23-20220607,STER,Random Forest bands,1.43,1.4017032275132273
++STER_031-M-38-0.5-20170605,STER,Random Forest bands,0.79,1.3557225132275132
++STER_031-M-4-36.5-20170605,STER,Random Forest bands,0.34,1.3557225132275132
++STER_031-M-4.5-9.5-20170605,STER,Random Forest bands,0.745,1.3557225132275132
++STER_031-M-41-20220607,STER,Random Forest bands,1.31,1.4019298941798939
++STER_006-M-19.5-7.5-20170606,STER,Random Forest,0.64,1.5322012000961995
++STER_010-M-11-34.5-20170606,STER,Random Forest,0.9,1.4829815175565173
++STER_010-M-39-20220606,STER,Random Forest,1.22,1.463400803270803
++STER_011-M-30.5-18.5-20170606,STER,Random Forest,0.86,1.5112477080327076
++STER_011-M-41-20220606,STER,Random Forest,1.15,1.464240803270803
++STER_012-M-39.5-4.5-20170606,STER,Random Forest,0.88,1.497980353535353
++STER_016-M-41-20220606,STER,Random Forest,0.86,1.464240803270803
++STER_026-M-21-36.5-20170605,STER,Random Forest,0.78,1.4734708561808558
++STER_026-M-5-31-20170605,STER,Random Forest,0.62,1.4734708561808558
++STER_026-M-21-20220606,STER,Random Forest,1.15,1.5197454858104855
++STER_026-M-41-20220606,STER,Random Forest,0.86,1.5197454858104855
++STER_027-M-39-20220606,STER,Random Forest,0.88,1.4756876286676281
++STER_028-M-38-0.5-20170605,STER,Random Forest,0.42,1.315388492063492
++STER_028-M-4-36.5-20170605,STER,Random Forest,0.58,1.315388492063492
++STER_028-M-4.5-9.5-20170605,STER,Random Forest,1.06,1.315388492063492
++STER_028-M-21-20220606,STER,Random Forest,1.05,1.3855766762866766
++STER_028-M-41-20220606,STER,Random Forest,0.62,1.3855766762866766
++STER_029-M-0-5.5-20170605,STER,Random Forest,0.43,1.7940273946423948
++STER_029-M-21.5-0.5-20170605,STER,Random Forest,0.55,1.7940273946423948
++STER_029-M-31.5-24.5-20170605,STER,Random Forest,0.43,1.7940273946423948
++STER_029-M-23-20220607,STER,Random Forest,1.43,1.4361908826358825
++STER_031-M-38-0.5-20170605,STER,Random Forest,0.79,1.783249458134458
++STER_031-M-4-36.5-20170605,STER,Random Forest,0.34,1.783249458134458
++STER_031-M-4.5-9.5-20170605,STER,Random Forest,0.745,1.783249458134458
++STER_031-M-41-20220607,STER,Random Forest,1.31,1.4422886604136604
+diff --git a/research/segmentation_manifest_template.csv b/research/segmentation_manifest_template.csv
+new file mode 100644
+index 0000000..7c01a7c
+--- /dev/null
++++ b/research/segmentation_manifest_template.csv
+@@ -0,0 +1 @@
++scene_id,group_id,prediction_tif,label_tif,label_source,split
+diff --git a/research/tests/test_review_gaps.py b/research/tests/test_review_gaps.py
+new file mode 100644
+index 0000000..c933513
+--- /dev/null
++++ b/research/tests/test_review_gaps.py
+@@ -0,0 +1,83 @@
++import sys, unittest, tempfile, json, hashlib
++from pathlib import Path
++from datetime import date
++import numpy as np
++import pandas as pd
++ROOT=Path(__file__).resolve().parents[2]
++for path in (ROOT/'research', ROOT/'dashboard', ROOT/'mrv'):
++    sys.path.insert(0,str(path))
++from feature_schema import FEATURES
++from train_measured import validate_input, neighbor
++from evaluate_segmentation import counts,metrics
++from prepare_measured_layers import profile_stock
++from historical_farm_monitor import months, aggregate
++from greenledger_asset.asset import build_carbon_asset, digest_json
++from greenledger_mrv.soc import soc_stock_tC_ha, carbon_to_co2e
++
++class ReviewGaps(unittest.TestCase):
++    def test_stock_units(self):
++        self.assertAlmostEqual(soc_stock_tC_ha(1,1.3,30,0),39)
++        self.assertAlmostEqual(soc_stock_tC_ha(1,1.3,30,20),31.2)
++        self.assertAlmostEqual(carbon_to_co2e(12),44)
++        with self.assertRaises(ValueError): soc_stock_tC_ha(float('nan'),1,30)
++    def test_layer_harmonization(self):
++        row={**self.row(),'layer_id':'l1','depth_bottom_cm':20,'organic_carbon_pct':1,
++             'bulk_density_g_cm3':1.3,'coarse_fragment_volume_pct':0,'bulk_density_basis':'FINE_EARTH_DRY_MASS_PER_FINE_EARTH_VOLUME',
++             'depth_reference':'MINERAL_SOIL_SURFACE'}
++        self.assertAlmostEqual(profile_stock(pd.DataFrame([row]),20)['soc_tC_ha'],26)
++        with self.assertRaises(ValueError): profile_stock(pd.DataFrame([row]),30)
++        second={**row,'layer_id':'l2','depth_top_cm':20,'depth_bottom_cm':30}
++        self.assertAlmostEqual(profile_stock(pd.DataFrame([row,second]),30)['soc_tC_ha'],39)
++    def test_segmentation(self):
++        c=counts([1,1,0,0],[1,0,1,0],[1,1,1,0])
++        self.assertEqual(c,dict(tp=1,fp=1,fn=1,tn=0))
++        self.assertAlmostEqual(metrics(c)['IoU'],1/3)
++        self.assertAlmostEqual(metrics(c)['Dice'],.5)
++        self.assertIsNone(metrics(dict(tp=0,fp=0,fn=0,tn=4))['IoU'])
++    def test_months(self):
++        self.assertEqual(len(list(months(date(2024,1,1),date(2025,1,1)))),12)
++        a=aggregate([dict(month='2024-01',status='MATCHED',ndvi_mean=.5,vegetation_fraction=.7),dict(month='2024-02',status='NO_USABLE_SCENE')])[0]
++        self.assertEqual(a['months_matched'],1); self.assertFalse(a['complete_calendar_year'])
++        self.assertEqual(a['median_monthly_ndvi'],.5)
++    def row(self):
++        return {**dict.fromkeys(FEATURES,.4),'soc_tC_ha':39,'profile_id':'1','latitude':20,'longitude':80,
++                'sample_date':'2020-01-10','scene_id':'scene','scene_date':'2020-01-09','source_kind':'MEASURED_LAB',
++                'source_reference':'lab record 1','support_type':'POINT','clear_fraction':.8,'satellite_source':'Copernicus Sentinel-2 L2A',
++                'target_type':'SOC_STOCK_TC_HA','depth_top_cm':0,'depth_bottom_cm':30,'coordinate_uncertainty_m':10}
++    def test_stock_gates(self):
++        row=self.row(); self.assertEqual(len(validate_input(pd.DataFrame([row]),'POINT')),1)
++        for key,value in [('target_type','SOC_CONCENTRATION_PERCENT_ONLY'),('depth_bottom_cm',20),
++                          ('source_kind','SYNTHETIC'),('scene_date','2020-01-10'),('coordinate_uncertainty_m',100)]:
++            with self.subTest(key=key),self.assertRaises(ValueError): validate_input(pd.DataFrame([{**row,key:value}]),'POINT')
++    def test_neighbor_date_and_self(self):
++        row=self.row()
++        reference=pd.DataFrame([row,{**row,'profile_id':'2','sample_date':'2020-01-11','soc_tC_ha':99},
++                                {**row,'profile_id':'3','sample_date':'2020-01-09','soc_tC_ha':25},
++                                {**row,'profile_id':'4','sample_date':'2020-01-10','soc_tC_ha':100}])
++        n=neighbor(row,reference); self.assertEqual(n['neighbor_count'],1); self.assertEqual(n['neighbor_soc_mean'],25)
++    def test_legacy_blocked_and_area(self):
++        a=build_carbon_asset('F1',{'properties':{'area_ha':10}},[],{'baseline_soc_tC_ha':40,'project_soc_tC_ha':42})
++        self.assertEqual(a['area_ha'],10); self.assertIsNone(a['project_soc_tC_ha']); self.assertIsNone(a['estimated_removal_tCO2e'])
++        self.assertIsNone(a['official_credits'])
++        h=a.pop('evidence_sha256'); self.assertEqual(h,digest_json(a))
++    def test_point_blocked(self):
++        a=build_carbon_asset('F1',{'properties':{'area_ha':10}},[],assessment={'prediction_support':'POINT','project_soc_tC_ha':42})
++        self.assertIsNone(a['project_soc_tC_ha'])
++    def test_document_gate_and_signed_change(self):
++        farm={'properties':{'area_ha':10},'geometry':{'type':'Polygon','coordinates':[[[0,0],[1,0],[1,1],[0,0]]]}}
++        obs=[dict(observation_date='2020-01-10',satellite_collection='sentinel-2-l2a',scene_id='s',mean_ndvi=.4)]
++        assessment=dict(prediction_support='FIELD',model_target='SOC_Stock_0_30cm_tC_ha',project_soc_tC_ha=38,
++              checks=dict(field_support_matches=True,model_outperforms_mean=True,measured_model_available=True))
++        with tempfile.TemporaryDirectory() as folder:
++            doc=Path(folder)/'lab.txt'; doc.write_text('test fixture only')
++            r=dict(farm_id='F1',geometry_sha256=digest_json(farm['geometry']),target='SOC_Stock_0_30cm_tC_ha',
++                   sampling_design='REPRESENTATIVE_FIELD_COMPOSITE',stock_basis='FIXED_DEPTH_0_30_CM',soc_tC_ha=40,
++                   sample_date='2019-01-01',source_reference='fixture lab',document='lab.txt',document_sha256=hashlib.sha256(doc.read_bytes()).hexdigest())
++            a=build_carbon_asset('F1',farm,obs,assessment=assessment,baseline=r,baseline_dir=folder)
++            self.assertAlmostEqual(a['estimated_removal_tCO2e'],-73.33333333333333)
++            self.assertIsNone(a['conservative_removal_tCO2e']); self.assertIsNone(a['uncertainty_pct'])
++            doc.write_text('changed')
++            a=build_carbon_asset('F1',farm,obs,assessment=assessment,baseline=r,baseline_dir=folder)
++            self.assertIsNone(a['estimated_removal_tCO2e'])
++
++if __name__=='__main__': unittest.main()
+diff --git a/research/train_measured.py b/research/train_measured.py
+index 274aee2..9612ea9 100644
+--- a/research/train_measured.py
++++ b/research/train_measured.py
+@@ -3,7 +3,6 @@ import argparse, hashlib, json, math
+ from pathlib import Path
+ import numpy as np
+ import pandas as pd
+-from catboost import CatBoostRegressor
+ from sklearn.model_selection import GroupKFold, GroupShuffleSplit
+ from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+ from sklearn.ensemble import RandomForestRegressor
+@@ -11,9 +10,7 @@ from sklearn.linear_model import Ridge
+ from sklearn.impute import SimpleImputer
+ from sklearn.pipeline import make_pipeline
+ from sklearn.preprocessing import StandardScaler
+-from xgboost import XGBRegressor
+-from satellite_features import FEATURES, SPECTRAL, GEO
+-from soil_data import TARGET
++from feature_schema import FEATURES, SPECTRAL, GEO, TARGET
+ NEIGHBORS=['neighbor_count','nearest_distance_km','neighbor_soc_weighted_mean','neighbor_soc_mean','neighbor_soc_std','neighbor_soc_min','neighbor_soc_max']
+ 
+ ROOT=Path(__file__).resolve().parents[1]
+@@ -21,7 +18,7 @@ ROOT=Path(__file__).resolve().parents[1]
+ def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+ 
+ def neighbor(row,reference):
+-    r=reference[(reference.profile_id.astype(str)!=str(row['profile_id'])) & (reference.sample_date.astype(str)<=str(row['sample_date']))]
++    r=reference[(reference.profile_id.astype(str)!=str(row['profile_id'])) & (reference.sample_date.astype(str)<str(row['sample_date']))]
+     lat,lon=np.radians(float(row['latitude'])),np.radians(float(row['longitude'])); la,lo=np.radians(r.latitude.to_numpy()),np.radians(r.longitude.to_numpy()); a=np.sin((la-lat)/2)**2+np.cos(lat)*np.cos(la)*np.sin((lo-lon)/2)**2; d=6371.0088*2*np.arcsin(np.sqrt(np.clip(a,0,1)))
+     idx=np.argsort(d,kind='stable')[:10]; idx=idx[d[idx]<=50]; dist=d[idx]; y=r[TARGET].to_numpy()[idx]
+     if not len(y): return dict(zip(NEIGHBORS,[0]+[np.nan]*6))
+@@ -32,10 +29,17 @@ def enrich(frame,reference):
+     return pd.concat([frame.reset_index(drop=True),pd.DataFrame([neighbor(row,reference) for _,row in frame.iterrows()])],axis=1)
+ 
+ def model(name):
+-    if name.startswith('CatBoost'): return CatBoostRegressor(iterations=350,depth=5,learning_rate=.04,random_seed=42,verbose=False,thread_count=2,allow_writing_files=False)
++    if name.startswith('CatBoost'):
++        from catboost import CatBoostRegressor
++        return CatBoostRegressor(iterations=350,depth=5,learning_rate=.04,random_seed=42,verbose=False,thread_count=2,allow_writing_files=False)
+     if name=='Ridge': return make_pipeline(SimpleImputer(strategy='constant',fill_value=-999),StandardScaler(),Ridge(alpha=10))
+     if name=='Random Forest': return make_pipeline(SimpleImputer(strategy='constant',fill_value=-999),RandomForestRegressor(n_estimators=150,min_samples_leaf=3,random_state=42,n_jobs=2))
+-    if name=='XGBoost': return XGBRegressor(n_estimators=200,max_depth=3,learning_rate=.05,random_state=42,n_jobs=2)
++    if name=='XGBoost':
++        from xgboost import XGBRegressor
++        return XGBRegressor(n_estimators=200,max_depth=3,learning_rate=.05,random_state=42,n_jobs=2)
++    if name=='LightGBM':
++        from lightgbm import LGBMRegressor
++        return LGBMRegressor(n_estimators=200,max_depth=3,learning_rate=.05,random_state=42,n_jobs=2,verbosity=-1)
+     raise ValueError(name)
+ 
+ def fit_predict(name,cols,fit,test):
+@@ -43,17 +47,25 @@ def fit_predict(name,cols,fit,test):
+     return np.maximum(0,model(name).fit(fit[cols],fit[TARGET]).predict(test[cols]))
+ 
+ def validate_input(d,kind):
+-    required=set(FEATURES+[TARGET,'profile_id','latitude','longitude','sample_date','scene_id','scene_date','source_kind','source_reference','support_type','clear_fraction','satellite_source'])
++    required=set(FEATURES+[TARGET,'profile_id','latitude','longitude','sample_date','scene_id','scene_date','source_kind','source_reference','support_type','clear_fraction','satellite_source','target_type','depth_top_cm','depth_bottom_cm','coordinate_uncertainty_m'])
+     if required-set(d): raise ValueError(f'Missing columns {sorted(required-set(d))}')
+-    d=d[d.support_type==kind].copy(); d['profile_id']=d.profile_id.astype(str)
++    d=d[d.support_type==kind].copy()
++    if d.empty or d.profile_id.isna().any(): raise ValueError('No eligible records or missing profile ID')
++    d['profile_id']=d.profile_id.astype(str)
++    if not d.target_type.eq('SOC_STOCK_TC_HA').all(): raise ValueError('Stock labels required, not concentration or annual exploratory data')
++    if not (pd.to_numeric(d.depth_top_cm,errors='raise').eq(0) & pd.to_numeric(d.depth_bottom_cm,errors='raise').eq(30)).all(): raise ValueError('Exact 0–30 cm measurement support required')
++    if not pd.to_numeric(d.coordinate_uncertainty_m,errors='coerce').between(0,30).all(): raise ValueError('Documented coordinate uncertainty <=30 m required')
+     if d.profile_id.duplicated().any(): raise ValueError('Duplicate profile IDs: provide one matched scene per independent profile')
+     if not d.source_kind.isin(['MEASURED_LAB','WOSIS_MEASURED']).all(): raise ValueError('Synthetic or unverified labels not allowed')
+-    if d.source_reference.isna().any() or d.source_reference.astype(str).str.contains('synthetic|simulated|demo',case=False).any(): raise ValueError('Invalid measurement provenance')
+-    if d.scene_id.isna().any() or not d.satellite_source.isin(['Copernicus Sentinel-2 L2A','Local Sentinel-2 L2A reflectance TIFF']).all(): raise ValueError('Missing Sentinel-2 provenance')
+-    delta=(pd.to_datetime(d.sample_date)-pd.to_datetime(d.scene_date)).dt.days
+-    if not delta.between(0,60).all(): raise ValueError('Satellite time mismatch')
++    if d.source_reference.isna().any() or d.source_reference.astype(str).str.strip().eq('').any() or d.source_reference.astype(str).str.contains('synthetic|simulated|demo',case=False).any(): raise ValueError('Invalid measurement provenance')
++    if d.scene_id.isna().any() or d.scene_id.astype(str).str.strip().eq('').any() or not d.satellite_source.isin(['Copernicus Sentinel-2 L2A','Local Sentinel-2 L2A reflectance TIFF']).all(): raise ValueError('Missing Sentinel-2 provenance')
++    delta=(pd.to_datetime(d.sample_date,format='%Y-%m-%d')-pd.to_datetime(d.scene_date,format='%Y-%m-%d')).dt.days
++    if not delta.between(1,60).all(): raise ValueError('Satellite time mismatch')
+     for c in FEATURES+[TARGET,'latitude','longitude','clear_fraction']: d[c]=pd.to_numeric(d[c],errors='raise')
+     if not np.isfinite(d[FEATURES+[TARGET,'latitude','longitude','clear_fraction']]).all().all() or not d.clear_fraction.between(.7,1).all() or (d[TARGET]<0).any(): raise ValueError('Invalid feature/stock values')
++    if not (d.latitude.between(-80,84)&d.longitude.between(-180,180)).all(): raise ValueError('Unsupported coordinates')
++    if 'stock_quality' in d and not d.stock_quality.eq('DOCUMENTED_FRAGMENT_VOLUME').all(): raise ValueError('Unverified coarse-fragment conversion is excluded')
++    if d.duplicated(['latitude','longitude','sample_date']).any(): raise ValueError('Duplicate sampling location and date')
+     if kind=='FIELD' and ('sampling_design' not in d or not (d.sampling_design=='REPRESENTATIVE_FIELD_COMPOSITE').all()): raise ValueError('Field representative composite required')
+     d['sample_date']=pd.to_datetime(d.sample_date).dt.strftime('%Y-%m-%d'); return d.reset_index(drop=True)
+ 
+@@ -63,28 +75,38 @@ def radius(fit,cal,cols):
+     return m,float(np.sort(err)[rank-1])
+ 
+ def train(csv,out,kind):
+-    d=validate_input(pd.read_csv(csv),kind); groups=d.siteID.astype(str) if 'siteID' in d and d.siteID.notna().all() else (np.floor(d.latitude*2).astype(int).astype(str)+'_'+np.floor(d.longitude*2).astype(int).astype(str)); out=Path(out); out.mkdir(parents=True,exist_ok=True)
++    d=validate_input(pd.read_csv(csv),kind); groups=d.siteID.astype(str) if 'siteID' in d and d.siteID.notna().all() else (np.floor(d.latitude*2).astype(int).astype(str)+'_'+np.floor(d.longitude*2).astype(int).astype(str)); out=Path(out)
++    if out.exists() and any(out.iterdir()): raise ValueError('Choose a new empty output directory to avoid mixing model artifacts')
+     if len(d)<60 or groups.nunique()<10: raise ValueError('Need >=60 matched measured profiles and >=10 half-degree spatial groups; more data strongly recommended')
+-    cols=FEATURES+NEIGHBORS; configs={'Mean':FEATURES,'Ridge':FEATURES,'Random Forest':FEATURES,'XGBoost':FEATURES,'CatBoost spectral only':SPECTRAL,'CatBoost polygon only':GEO,'CatBoost neighbors only':NEIGHBORS,'CatBoost spectral+polygon':FEATURES,'CatBoost spectral+neighbors':SPECTRAL+NEIGHBORS,'CatBoost full':cols}; rows=[]
++    import importlib.util
++    missing=[name for name in ['catboost','xgboost','lightgbm'] if importlib.util.find_spec(name) is None]
++    if missing: raise RuntimeError('Install research/requirements-validation.txt; missing '+', '.join(missing))
++    if d[TARGET].nunique()<2: raise ValueError('Stock target has no variation')
++    out.mkdir(parents=True,exist_ok=True)
++    cols=FEATURES+NEIGHBORS; configs={'Mean':FEATURES,'Ridge':cols,'Random Forest':cols,'XGBoost':cols,'LightGBM':cols,'CatBoost bands only':['blue_mean','green_mean','red_mean','nir_mean'],'CatBoost spectral only':SPECTRAL,'CatBoost polygon only':GEO,'CatBoost neighbors only':NEIGHBORS,'CatBoost spectral+polygon':FEATURES,'CatBoost spectral+neighbors':SPECTRAL+NEIGHBORS,'CatBoost full':cols}; rows=[]
+     for fold,(tr,te) in enumerate(GroupKFold(5).split(d,groups=groups),1):
+         f,t=d.iloc[tr],d.iloc[te]; ff,tt=enrich(f,f),enrich(t,f)
+         for name,features in configs.items():
+             pred=fit_predict(name,features,ff,tt)
+             for i,y in enumerate(pred): rows.append({'fold':fold,'model':name,'fit_fallback_mean':name!='Mean' and not any(ff[c].nunique(dropna=True)>1 for c in features),'profile_id':tt.iloc[i].profile_id,'actual':float(tt.iloc[i][TARGET]),'predicted':float(y)})
+         fi,ci=next(GroupShuffleSplit(n_splits=1,test_size=.30,random_state=42+fold).split(f,groups=groups.iloc[tr])); a,b=f.iloc[fi],f.iloc[ci]; m,r=radius(enrich(a,a),enrich(b,a),cols); q=enrich(t,a); pred=np.maximum(0,m.predict(q[cols]))
+-        for i,y in enumerate(pred): rows.append({'fold':fold,'model':'CatBoost calibrated','profile_id':q.iloc[i].profile_id,'actual':float(q.iloc[i][TARGET]),'predicted':float(y),'lower':max(0,float(y-r)),'upper':float(y+r)})
++        for i,y in enumerate(pred):
++            rows.append({'fold':fold,'model':'Mean calibrated','profile_id':q.iloc[i].profile_id,'actual':float(q.iloc[i][TARGET]),'predicted':float(a[TARGET].mean())})
++            rows.append({'fold':fold,'model':'CatBoost calibrated','profile_id':q.iloc[i].profile_id,'actual':float(q.iloc[i][TARGET]),'predicted':float(y),'lower':max(0,float(y-r)),'upper':float(y+r)})
+         print('Completed spatial fold',fold,flush=True)
+     preds=pd.DataFrame(rows); metrics=[]
++    assignments=d[['profile_id','latitude','longitude','sample_date']].copy(); assignments['group']=groups.to_numpy(); assignments['fold']=assignments.profile_id.map(preds[preds.model=='Mean'].set_index('profile_id').fold); assignments.to_csv(out/'folds.csv',index=False)
+     for name,g in preds.groupby('model',sort=False):
+         metrics.append({'model':name,'MAE':float(mean_absolute_error(g.actual,g.predicted)),'RMSE':float(mean_squared_error(g.actual,g.predicted)**.5),'R2':float(r2_score(g.actual,g.predicted)),'fallback_mean_folds':int(g.loc[g.get('fit_fallback_mean',False)==True,'fold'].nunique()) if 'fit_fallback_mean' in g else 0,**({'coverage':float(((g.actual>=g.lower)&(g.actual<=g.upper)).mean()),'width':float((g.upper-g.lower).mean())} if name=='CatBoost calibrated' else {})})
+     preds.to_csv(out/'predictions.csv',index=False); pd.DataFrame(metrics).to_csv(out/'comparison.csv',index=False)
+     # Freeze calibration groups: final model and neighbor reference use only fitting subset.
+     fi,ci=next(GroupShuffleSplit(n_splits=1,test_size=.30,random_state=99).split(d,groups=groups)); f,c=d.iloc[fi],d.iloc[ci]; m,r=radius(enrich(f,f),enrich(c,f),cols); m.save_model(str(out/'model.cbm')); f[['profile_id','latitude','longitude','sample_date',TARGET,'source_reference']].to_csv(out/'reference.csv',index=False)
+-    perf=next(x for x in metrics if x['model']=='CatBoost calibrated'); base=next(x for x in metrics if x['model']=='Mean'); metadata={'available':True,'feature_version':'CDSE_LAND_10M_V1','source_status':'MEASUREMENT_PROVENANCE_SUPPLIED_NOT_INDEPENDENTLY_VERIFIED','support_type':kind,'rows':len(d),'groups':int(groups.nunique()),'target':'SOC_Stock_0_30cm_tC_ha','feature_columns':cols,'mae_tC_ha':perf['MAE'],'rmse_tC_ha':perf['RMSE'],'r2':perf['R2'],'coverage':perf['coverage'],'mean_interval_width_tC_ha':perf['width'],'calibration_radius_tC_ha':r,'nominal_coverage':.9,'fit_rows':len(f),'calibration_rows':len(c),'validation':'5-fold spatial GroupKFold with separate group calibration; siteID when available, otherwise 0.5-degree cells; no held-out neighbor targets','outperforms_mean':perf['RMSE']<base['RMSE'] and perf['R2']>0,'input_sha256':digest(csv),'model_sha256':digest(out/'model.cbm'),'reference_sha256':digest(out/'reference.csv'),'predictions_sha256':digest(out/'predictions.csv'),'comparison_sha256':digest(out/'comparison.csv'),'training_date_min':str(d.sample_date.min()),'training_date_max':str(d.sample_date.max()),'fit_lat_min':float(f.latitude.min()),'fit_lat_max':float(f.latitude.max()),'fit_lon_min':float(f.longitude.min()),'fit_lon_max':float(f.longitude.max()),'scene_window_days':60}
+-    (out/'metadata.json').write_text(json.dumps(metadata,indent=2,allow_nan=False)); print(pd.DataFrame(metrics).to_string(index=False)); print('Model exported:',out)
++    perf=next(x for x in metrics if x['model']=='CatBoost calibrated'); base=next(x for x in metrics if x['model']=='Mean calibrated'); import platform, importlib.metadata as im
++    metadata={'python':platform.python_version(),'packages':{p:im.version(p) for p in ['numpy','pandas','scikit-learn','catboost','xgboost','lightgbm']},'training_code_sha256':digest(__file__),'folds_sha256':digest(out/'folds.csv'),'random_seed':42,'available':True,'feature_version':'CDSE_LAND_10M_V1','source_status':'MEASUREMENT_PROVENANCE_SUPPLIED_NOT_INDEPENDENTLY_VERIFIED','support_type':kind,'rows':len(d),'groups':int(groups.nunique()),'target':'SOC_Stock_0_30cm_tC_ha','feature_columns':cols,'mae_tC_ha':perf['MAE'],'rmse_tC_ha':perf['RMSE'],'r2':perf['R2'],'coverage':perf['coverage'],'mean_interval_width_tC_ha':perf['width'],'calibration_radius_tC_ha':r,'nominal_coverage':.9,'interval_limitation':'Empirical residual quantile; spatially correlated calibration observations do not establish distribution-free 90% group coverage.','fit_rows':len(f),'calibration_rows':len(c),'validation':'5-fold spatial GroupKFold with separate group calibration; siteID when available, otherwise 0.5-degree cells; no held-out neighbor targets','outperforms_mean':perf['RMSE']<base['RMSE'] and perf['R2']>0,'input_sha256':digest(csv),'model_sha256':digest(out/'model.cbm'),'reference_sha256':digest(out/'reference.csv'),'predictions_sha256':digest(out/'predictions.csv'),'comparison_sha256':digest(out/'comparison.csv'),'training_date_min':str(d.sample_date.min()),'training_date_max':str(d.sample_date.max()),'fit_lat_min':float(f.latitude.min()),'fit_lat_max':float(f.latitude.max()),'fit_lon_min':float(f.longitude.min()),'fit_lon_max':float(f.longitude.max()),'scene_window_days':60}
+     import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+     g=preds[preds.model=='CatBoost calibrated']; fig,ax=plt.subplots(); ax.scatter(g.actual,g.predicted,s=12,alpha=.6); lo=min(g.actual.min(),g.predicted.min()); hi=max(g.actual.max(),g.predicted.max()); ax.plot([lo,hi],[lo,hi],'--'); ax.set(xlabel='Measured-profile SOC stock (tC/ha)',ylabel='Predicted SOC stock (tC/ha)'); fig.tight_layout(); fig.savefig(out/'actual_predicted.png',dpi=300); plt.close(fig)
+     fig,ax=plt.subplots(figsize=(8,5)); ax.barh([x['model'] for x in metrics],[x['RMSE'] for x in metrics]); ax.set(xlabel='Spatial CV RMSE (tC/ha)'); fig.tight_layout(); fig.savefig(out/'comparison.png',dpi=300); plt.close(fig)
++    (out/'metadata.json').write_text(json.dumps(metadata,indent=2,allow_nan=False)); print(pd.DataFrame(metrics).to_string(index=False)); print('Model exported:',out)
+     return metadata
+ 
+ if __name__=='__main__':

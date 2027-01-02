@@ -1,0 +1,9 @@
+{
+  "quarter": 1,
+  "status": "NO_USABLE_SCENE",
+  "errors": [],
+  "profile_id": "MAPBIOMAS_ctb0020-Condominio-Uniao-SPD10-area01",
+  "imagery_year": 2017,
+  "window_start": "2017-01-01T00:00:00+00:00",
+  "window_end": "2017-03-31T23:59:59.999000+00:00"
+}

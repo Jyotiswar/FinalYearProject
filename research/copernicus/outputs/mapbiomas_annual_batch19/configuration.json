@@ -1,0 +1,17 @@
+{
+  "input_sha256": "f89eee9c0d8d751599d14b4bf75eefaf3ee9397ef2feaf0dd57b1883d205882e",
+  "feature_version": "CDSE_ANNUAL_PREVIOUS_YEAR_QUARTERS_V1",
+  "code_sha256": "14dec2d6c1d6e89ff17c33f2822e0ee0d86b1b3279a64861b4047d5f5793be45",
+  "client_sha256": "6d52ed03c4969b7e48bc7131b0c758ce1e06b6c4ceb865b5ad6704b12c3e4f98",
+  "feature_sha256": "7be9c7d895722e88b4d2ed34ecac55f16dc53bce886a5f94aa94a14e805594be",
+  "source_dataset": "ctb0020",
+  "max_scenes_per_quarter": 3,
+  "max_cloud": 25,
+  "limit": 19,
+  "valid_scl_classes": [
+    4,
+    5
+  ],
+  "minimum_clear_fraction": 0.7,
+  "note": "Exploratory point support only; annual features are not compatible with exact-date trainer."
+}

@@ -1,86 +1,83 @@
-from __future__ import annotations
-from typing import Any
-from datetime import datetime, timezone
-
+"""Dashboard summary; estimates require measured-model evidence, never legacy demo inputs."""
+from datetime import datetime, timezone, date
+import hashlib, json, math
+from pathlib import Path
 
 def _num(x):
     try:
-        return float(x) if x is not None else None
-    except (TypeError, ValueError):
-        return None
+        n=float(x)
+        return n if math.isfinite(n) else None
+    except (TypeError,ValueError): return None
 
-
-def area_ha_from_farm(farm: dict):
-    for k in ("area_ha", "farm_area_ha", "geodesic_area_ha"):
-        if _num(farm.get(k)) is not None:
-            return _num(farm[k])
+def area_ha_from_farm(farm):
+    props=farm.get('properties',farm)
+    for key in ('area_ha','farm_area_ha','geodesic_area_ha'):
+        n=_num(props.get(key))
+        if n is not None and n>0: return n
     return None
 
+def digest_json(d): return hashlib.sha256(json.dumps(d,sort_keys=True,default=str,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
-def build_carbon_asset(farm_id: str, farm: dict, observations: list[dict], inputs: dict | None = None):
-    inputs = inputs or {}
-    area = _num(inputs.get("area_ha")) or area_ha_from_farm(farm)
-    normalized = []
-    for o in observations:
-        date = o.get("observation_date") or o.get("date") or o.get("observed_at")
-        ndvi = _num(o.get("mean_ndvi"))
-        cov = _num(o.get("vegetation_coverage_pct", o.get("veg_coverage_pct")))
-        normalized.append({"date": date, "mean_ndvi": ndvi, "coverage": cov})
-    normalized = [x for x in normalized if x["mean_ndvi"] is not None or x["date"] is not None]
-    normalized.sort(key=lambda x: str(x["date"] or ""))
+def baseline_evidence(farm_id,farm,record,folder,observation_date):
+    """Local baseline provenance gate; documentary evidence is not independent verification."""
+    if not isinstance(record,dict) or not record: raise ValueError('Measured baseline evidence not supplied')
+    if folder is None: raise ValueError('Baseline evidence directory not supplied')
+    expected={'farm_id':farm_id,'geometry_sha256':digest_json(farm.get('geometry')),
+              'target':'SOC_Stock_0_30cm_tC_ha','sampling_design':'REPRESENTATIVE_FIELD_COMPOSITE',
+              'stock_basis':'FIXED_DEPTH_0_30_CM'}
+    if any(record.get(k)!=v for k,v in expected.items()): raise ValueError('Baseline farm, polygon, target or support does not match')
+    value=_num(record.get('soc_tC_ha')); stamp=date.fromisoformat(record['sample_date'])
+    if value is None or value<0 or not record.get('source_reference') or stamp>=date.fromisoformat(str(observation_date)[:10]):
+        raise ValueError('Baseline value, date or source invalid')
+    folder=Path(folder).resolve(); path=(folder/record['document']).resolve()
+    if not path.is_relative_to(folder) or not path.is_file(): raise ValueError('Baseline evidence file unavailable')
+    if hashlib.sha256(path.read_bytes()).hexdigest()!=record.get('document_sha256'): raise ValueError('Baseline document hash mismatch')
+    return value
 
-    baseline = _num(inputs.get("baseline_soc_tC_ha"))
-    project = _num(inputs.get("project_soc_tC_ha"))
-    uncertainty = _num(inputs.get("soc_uncertainty_pct"))
-    soc_change = project - baseline if project is not None and baseline is not None else None
-    co2e = soc_change * area * 44.0 / 12.0 if soc_change is not None and area is not None else None
-    conservative = co2e * max(0.0, 1.0 - uncertainty / 100.0) if co2e is not None and uncertainty is not None else None
-
-    latest = normalized[-1] if normalized else {}
-    status = inputs.get("status") or ("ESTIMATED" if project is not None else "GREENERY_ONLY")
-
-    # Platform score is intentionally separate from carbon quantity.
-    # It is a presentation indicator, not a credit amount.
-    ndvi_component = None
-    if latest.get("mean_ndvi") is not None:
-        ndvi_component = max(0.0, min(100.0, (latest["mean_ndvi"] + 1.0) * 50.0))
-    score = _num(inputs.get("carbon_score_100"))
-    if score is None and ndvi_component is not None and project is not None:
-        # Only a neutral presentation index: SOC level is normalized against optional reference bounds.
-        lo = _num(inputs.get("soc_reference_low_tC_ha"))
-        hi = _num(inputs.get("soc_reference_high_tC_ha"))
-        soc_component = ((project - lo) / (hi - lo) * 100.0) if lo is not None and hi is not None and hi > lo else None
-        score = 0.60 * max(0.0, min(100.0, soc_component)) + 0.40 * ndvi_component if soc_component is not None else None
-
-    return {
-        "result_type": "GREENLEDGER_CARBON_ASSET_ESTIMATE",
-        "farm_id": farm_id,
-        "farm_name": farm.get("farm_name") or farm.get("name"),
-        "area_ha": area,
-        "latest_mean_ndvi": latest.get("mean_ndvi"),
-        "latest_vegetation_coverage_pct": latest.get("coverage"),
-        "ndvi_observation_count": len(normalized),
-        "baseline_soc_tC_ha": baseline,
-        "project_soc_tC_ha": project,
-        "soc_change_tC_ha": soc_change,
-        "estimated_removal_tCO2e": co2e,
-        "conservative_removal_tCO2e": conservative,
-        "uncertainty_pct": uncertainty,
-        "carbon_score_100": score,
-        "model_name": inputs.get("model_name"),
-        "model_version": inputs.get("model_version"),
-        "model_validation_mae_tC_ha": _num(inputs.get("model_validation_mae_tC_ha")),
-        "model_validation_rmse_tC_ha": _num(inputs.get("model_validation_rmse_tC_ha")),
-        "model_validation_r2": _num(inputs.get("model_validation_r2")),
-        "spatial_neighbor_count": int(inputs.get("spatial_neighbor_count", 0) or 0),
-        "nearest_neighbor_km": _num(inputs.get("nearest_neighbor_km")),
-        "spatial_weighted_soc_tC_ha": _num(inputs.get("spatial_weighted_soc_tC_ha")),
-        "methodology_id": inputs.get("methodology_id"),
-        "methodology_version": inputs.get("methodology_version"),
-        "status": status,
-        "limitations": inputs.get("limitations", [
-            "This is an estimate/presentation asset, not an official issued carbon credit.",
-            "Carbon quantity depends on the validity of the SOC model, baseline and MRV evidence.",
-        ]),
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-    }
+def build_carbon_asset(farm_id,farm,observations,inputs=None,*,assessment=None,baseline=None,baseline_dir=None):
+    # inputs retained for backwards compatibility but untrusted pre-filled quantities are never used.
+    props=farm.get('properties',farm)
+    area=area_ha_from_farm(farm)
+    observations=[o for o in observations if o.get('observation_date') and o.get('satellite_collection')=='sentinel-2-l2a' and o.get('scene_id')]
+    observations.sort(key=lambda o:str(o['observation_date']))
+    latest=observations[-1] if observations else {}
+    a=assessment or {}
+    checks=dict(a.get('checks',{})); limitations=list(a.get('limitations',[]))
+    if not a: limitations.append('No measured SOC model assessment. Legacy demonstration quantities excluded.')
+    ndvi=_num(latest.get('mean_ndvi'))
+    if ndvi is not None and not -1<=ndvi<=1: ndvi=None
+    cov=_num(latest.get('vegetation_coverage_pct'))
+    if cov is not None and not 0<=cov<=100: cov=None
+    # Never substitute contextual POINT prediction or an arbitrary asset_inputs.json value.
+    project=_num(a.get('project_soc_tC_ha'))
+    if not (a.get('prediction_support')=='FIELD' and checks.get('field_support_matches')
+            and checks.get('model_outperforms_mean') and checks.get('measured_model_available')
+            and a.get('model_target')=='SOC_Stock_0_30cm_tC_ha' and project is not None and project>=0):
+        project=None
+    base=change=co2=None
+    if project is not None:
+        try:
+            base=baseline_evidence(farm_id,farm,baseline,baseline_dir,latest.get('observation_date'))
+            checks['baseline_soc_documented']=True
+            change=project-base
+            if area is not None: co2=change*area*44/12
+            limitations.append('Signed fixed-depth model-based stock difference only; not verified net sequestration. Equivalent-soil-mass and GHG accounting may be required.')
+        except (ValueError,KeyError,TypeError,OSError) as e: limitations.append(str(e))
+    else: limitations.append('No eligible field-support stock prediction; farm carbon outcome withheld.')
+    checks['independent_verification']=False
+    checks['official_credit_issuance']=False
+    result=dict(result_type='GREENLEDGER_CARBON_ASSET_ESTIMATE',farm_id=farm_id,farm_name=props.get('farm_name'),
+                area_ha=area,latest_mean_ndvi=ndvi,latest_vegetation_coverage_pct=cov,
+                ndvi_observation_count=len(observations),baseline_soc_tC_ha=base,project_soc_tC_ha=project,
+                soc_change_tC_ha=change,estimated_removal_tCO2e=co2,conservative_removal_tCO2e=None,uncertainty_pct=None,
+                carbon_score_100=max(0,ndvi)*100 if ndvi is not None else None,
+                carbon_score_definition='Unitless greenness index; not carbon mass',
+                status='ESTIMATE_ONLY' if project is not None else 'VEGETATION_ONLY',official_credits=None,
+                checks=checks,limitations=limitations,generated_at=datetime.now(timezone.utc).isoformat())
+    for key in ('model_name','model_version','model_target','prediction_support','contextual_soc_tC_ha',
+                'soc_prediction_lower_tC_ha','soc_prediction_upper_tC_ha','model_validation_mae_tC_ha',
+                'model_validation_rmse_tC_ha','model_validation_r2','spatial_neighbor_count','nearest_neighbor_km',
+                'spatial_weighted_soc_tC_ha','prediction_interval_coverage','image_sha256','reference_sha256','satellite_features'):
+        result[key]=a.get(key)
+    result['evidence_sha256']=digest_json(result)
+    return result
